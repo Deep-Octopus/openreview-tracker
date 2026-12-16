@@ -117,7 +117,7 @@ export function PaperCard({
   };
 
   return (
-    <article className="paper-card">
+    <article className={`paper-card ${syncing ? 'is-syncing' : ''}`}>
       {/* 1. Header */}
       <div className="paper-card-head">
         <div className="paper-card-title-group">

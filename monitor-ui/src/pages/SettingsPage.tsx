@@ -140,9 +140,11 @@ export function SettingsPage() {
         </button>
       </div>
 
-      {activeTab === 'notifications' && <NotificationsTab />}
-      {activeTab === 'accounts' && <AccountsTab />}
-      {activeTab === 'runtime' && <RuntimeTab />}
+      <div key={activeTab} className="tab-panel-transition">
+        {activeTab === 'notifications' && <NotificationsTab />}
+        {activeTab === 'accounts' && <AccountsTab />}
+        {activeTab === 'runtime' && <RuntimeTab />}
+      </div>
     </div>
   );
 }

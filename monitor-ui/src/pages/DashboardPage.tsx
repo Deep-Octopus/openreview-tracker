@@ -309,6 +309,7 @@ export function DashboardPage() {
       </div>
 
       {/* Content Area */}
+      <div key={activeTab} className="tab-panel-transition">
       {activeTab === 'active' ? (
         activeMonitors.length === 0 ? (
           <section className="empty-card">
@@ -541,6 +542,7 @@ export function DashboardPage() {
           })}
         </div>
       )}
+      </div>
 
       {/* Modals */}
       <ArchiveModal target={archiveTarget} onClose={() => setArchiveTarget(null)} />

@@ -8,6 +8,7 @@ export interface ToastItem {
   id: number;
   message: string;
   tone: 'default' | 'success' | 'error';
+  leaving?: boolean;
 }
 
 interface ClockAnchor {
@@ -77,7 +78,20 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
   }, []);
 
   const dismissToast = useCallback((id: number) => {
-    setToasts((prev) => prev.filter((item) => item.id !== id));
+    const reduced =
+      typeof window !== 'undefined' &&
+      typeof window.matchMedia === 'function' &&
+      window.matchMedia('(prefers-reduced-motion: reduce)').matches;
+    if (reduced) {
+      setToasts((prev) => prev.filter((item) => item.id !== id));
+      return;
+    }
+    setToasts((prev) =>
+      prev.map((item) => (item.id === id ? { ...item, leaving: true } : item)),
+    );
+    window.setTimeout(() => {
+      setToasts((prev) => prev.filter((item) => item.id !== id));
+    }, 160);
   }, []);
 
   const pushToast = useCallback(
@@ -85,10 +99,10 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
       const id = toastSeqRef.current++;
       setToasts((prev) => [...prev.slice(-3), { id, message, tone }]);
       window.setTimeout(() => {
-        setToasts((prev) => prev.filter((item) => item.id !== id));
+        dismissToast(id);
       }, 5200);
     },
-    [],
+    [dismissToast],
   );
 
   const refreshState = useCallback(async (opts?: { silent?: boolean }): Promise<AppState | null> => {

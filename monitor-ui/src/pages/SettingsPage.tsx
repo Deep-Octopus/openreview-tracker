@@ -1882,7 +1882,7 @@ function RuntimeTab() {
           </div>
           <div className="desktop-version-pills">
             <span className="pill pill--good tabular-nums">
-              v{desktopInfo?.version || state?.app_version || '0.1.0'}
+              v{desktopInfo?.version || state?.app_version || '0.1.1'}
             </span>
             <span className="pill pill--muted">
               {desktopInfo

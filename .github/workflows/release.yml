@@ -154,8 +154,8 @@ jobs:
           projectPath: desktop
           args: --target ${{ matrix.target }} ${{ steps.updater-cfg.outputs.extra_args }}
           includeUpdaterJson: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY != '' && secrets.TAURI_UPDATER_PUBKEY != '' }}
-          tagName: ${{ startsWith(github.ref, 'refs/tags/') && github.ref_name || (inputs.version != '' && inputs.version || 'v0.1.0') }}
-          releaseName: "OpenReview Tracker ${{ startsWith(github.ref, 'refs/tags/') && github.ref_name || (inputs.version != '' && inputs.version || 'v0.1.0') }}"
+          tagName: ${{ startsWith(github.ref, 'refs/tags/') && github.ref_name || (inputs.version != '' && inputs.version || 'v0.1.1') }}
+          releaseName: "OpenReview Tracker ${{ startsWith(github.ref, 'refs/tags/') && github.ref_name || (inputs.version != '' && inputs.version || 'v0.1.1') }}"
           releaseDraft: ${{ github.event_name == 'workflow_dispatch' }}
           prerelease: ${{ contains(github.ref_name, '-') }}
           releaseBody: |

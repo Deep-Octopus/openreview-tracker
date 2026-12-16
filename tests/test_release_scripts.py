@@ -134,6 +134,11 @@ class ExtractReleaseNotesTests(unittest.TestCase):
                     f"{path.name} must prefix xattr -cr with sudo",
                 )
 
+    def test_dockerfile_ui_builder_uses_buildplatform_for_multiarch(self):
+        dockerfile = (REPO_ROOT / "Dockerfile").read_text(encoding="utf-8")
+        self.assertIn("FROM --platform=$BUILDPLATFORM node:22-alpine AS ui-builder", dockerfile)
+        self.assertIn("COPY --from=ui-builder /backend/app/static/monitor ./app/static/monitor", dockerfile)
+
 
 class BuildUpdaterManifestTests(unittest.TestCase):
     def _seed_macos_bundle(self, root: Path, sig_text: str) -> Path:

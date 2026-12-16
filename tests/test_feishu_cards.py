@@ -1,4 +1,5 @@
 """Score semantics and immutable card delivery, without external messages."""
+from contextlib import closing
 import copy
 import json
 from pathlib import Path
@@ -121,32 +122,29 @@ class CardTests(unittest.TestCase):
     def test_rapid_changes_survive_restart_as_distinct_immutable_transitions(self):
         with tempfile.TemporaryDirectory() as directory:
             path = str(Path(directory) / 'state.sqlite3')
-            db = w.connect(path)
-            w.observe(db, 'paper', snapshot(review('A', 6)))
-            db.execute('DELETE FROM outbox'); db.commit()
-            w.observe(db, 'paper', snapshot(review('A', 8)))
-            w.observe(db, 'paper', snapshot(review('A', 9)))
-            w.observe(db, 'paper', snapshot(review('A', 9)))
-            db.close()
-            db = w.connect(path)
-            sent = []
-            with patch.object(w.stop, 'wait'):
-                w.deliver(db, sent.append)
-            db.close()
+            with closing(w.connect(path)) as db:
+                w.observe(db, 'paper', snapshot(review('A', 6)))
+                db.execute('DELETE FROM outbox'); db.commit()
+                w.observe(db, 'paper', snapshot(review('A', 8)))
+                w.observe(db, 'paper', snapshot(review('A', 9)))
+                w.observe(db, 'paper', snapshot(review('A', 9)))
+            with closing(w.connect(path)) as db:
+                sent = []
+                with patch.object(w.stop, 'wait'):
+                    w.deliver(db, sent.append)
             self.assertEqual(len(sent), 2)
             self.assertIn('6 → 8', sent[0]); self.assertNotIn('8 → 9', sent[0])
             self.assertIn('8 → 9', sent[1]); self.assertNotIn('6 → 8', sent[1])
 
     def test_paginated_outbox_and_snapshot_roll_back_together(self):
         with tempfile.TemporaryDirectory() as directory:
-            db = w.connect(str(Path(directory) / 'state.sqlite3'))
-            old = snapshot(*(review('R' + str(i), 4) for i in range(150)))
-            new = snapshot(*(review('R' + str(i), 8) for i in range(150)))
-            w.observe(db, 'paper', old)
-            db.execute('DELETE FROM outbox'); db.commit()
-            db.execute("CREATE TRIGGER fail BEFORE INSERT ON snapshots BEGIN SELECT RAISE(ABORT, 'test'); END")
-            with self.assertRaises(Exception):
-                w.observe(db, 'paper', new)
-            self.assertEqual(db.execute('SELECT count(*) FROM outbox').fetchone()[0], 0)
-            self.assertEqual(json.loads(db.execute('SELECT body FROM snapshots').fetchone()[0]), old)
-            db.close()
+            with closing(w.connect(str(Path(directory) / 'state.sqlite3'))) as db:
+                old = snapshot(*(review('R' + str(i), 4) for i in range(150)))
+                new = snapshot(*(review('R' + str(i), 8) for i in range(150)))
+                w.observe(db, 'paper', old)
+                db.execute('DELETE FROM outbox'); db.commit()
+                db.execute("CREATE TRIGGER fail BEFORE INSERT ON snapshots BEGIN SELECT RAISE(ABORT, 'test'); END")
+                with self.assertRaises(Exception):
+                    w.observe(db, 'paper', new)
+                self.assertEqual(db.execute('SELECT count(*) FROM outbox').fetchone()[0], 0)
+                self.assertEqual(json.loads(db.execute('SELECT body FROM snapshots').fetchone()[0]), old)

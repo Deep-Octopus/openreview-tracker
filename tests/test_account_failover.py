@@ -1,6 +1,7 @@
 """Unit and integration tests for automatic account failover, visibility guard,
 negative probe cooldown, and cross-process Store hot-reload concurrency."""
 import base64
+from contextlib import closing
 import json
 import os
 from pathlib import Path
@@ -741,7 +742,7 @@ Path(os.environ["CALLS_LOG"]).write_text(json.dumps(calls))
         self.assertEqual(store.data["config"]["paper_accounts"], {"p1": acct2, "p2": acct2, "p3": acct2})
         self.assertEqual(store.data["config"]["paper_failovers"]["p1"]["to_account_id"], acct2)
         self.assertEqual(store.data["config"]["paper_failovers"]["p2"]["to_account_id"], acct2)
-        with sqlite3.connect(self.db_path) as db:
+        with closing(sqlite3.connect(self.db_path)) as db:
             rows = dict(db.execute("SELECT paper, failures FROM checks").fetchall())
             self.assertEqual(rows, {"p1": 0, "p2": 0, "p3": 0})
 

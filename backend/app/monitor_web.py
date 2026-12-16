@@ -1,6 +1,6 @@
 """Private web console and supervisor for the Feishu monitor worker."""
 from collections import deque
-from contextlib import asynccontextmanager
+from contextlib import asynccontextmanager, closing
 import hashlib
 import hmac
 import json
@@ -926,7 +926,7 @@ def create_app(directory=None, static_dir=None):
         dbfile = store.directory / "monitor.sqlite3"
         if dbfile.exists():
             try:
-                with sqlite3.connect(f"file:{dbfile}?mode=ro", uri=True, timeout=2) as db:
+                with closing(sqlite3.connect(f"file:{dbfile}?mode=ro", uri=True, timeout=2)) as db:
                     result["queued"] = db.execute("SELECT count(*) FROM outbox").fetchone()[0]
                     check_errors = latest_check_errors(db)
                     silent_resyncs = pending_silent_resyncs(db)
@@ -997,7 +997,7 @@ def create_app(directory=None, static_dir=None):
         dbfile = store.directory / "monitor.sqlite3"
         if dbfile.exists():
             try:
-                with sqlite3.connect(f"file:{dbfile}?mode=ro", uri=True, timeout=2) as db:
+                with closing(sqlite3.connect(f"file:{dbfile}?mode=ro", uri=True, timeout=2)) as db:
                     row = db.execute("SELECT body FROM snapshots WHERE paper=?", (pid,)).fetchone()
                     snapshot = json.loads(row[0]) if row else {}
                     progress = load_progress(db, pid, snapshot, metadata)
@@ -1046,7 +1046,7 @@ def create_app(directory=None, static_dir=None):
     def schedule_inventory():
         from .feishu_worker import connect
         monitors = state()['monitors']
-        with connect(str(app.state.store.directory / 'monitor.sqlite3')) as db:
+        with closing(connect(str(app.state.store.directory / 'monitor.sqlite3'))) as db:
             venues = {}
             for monitor in monitors:
                 venue = canonical_venue(monitor['progress'].get('venue_id') or monitor.get('venue_id'))
@@ -1090,7 +1090,7 @@ def create_app(directory=None, static_dir=None):
             raise HTTPException(404,'请先添加该会议的监控论文。')
         from .feishu_worker import connect
         try:
-            with connect(str(app.state.store.directory / 'monitor.sqlite3')) as db:
+            with closing(connect(str(app.state.store.directory / 'monitor.sqlite3'))) as db, db:
                 config=save_config(db,venue,data.model_dump(),data.revision)
         except ValueError as exc:
             raise HTTPException(409 if str(exc).startswith('日程已在') else 400,str(exc)) from None
@@ -1109,7 +1109,7 @@ def create_app(directory=None, static_dir=None):
         if not success:
             from .feishu_worker import connect
             from .paper_progress import _failed
-            with connect(str(store.directory/'monitor.sqlite3')) as db: _failed(db,'venue',venue,time.time())
+            with closing(connect(str(store.directory/'monitor.sqlite3'))) as db, db: _failed(db,'venue',venue,time.time())
         with app.state.schedule_job_lock:
             app.state.schedule_jobs[venue]={'status':'done' if success else 'failed','finished_at':time.time(),
                 'message':'自动同步完成。未识别的节点可手动补充。' if success else '暂时无法自动获取日程，可检查来源链接或手动补充。'}
@@ -1657,7 +1657,7 @@ def create_app(directory=None, static_dir=None):
         if not dbfile.exists():
             return {"events": [], "latest_event_id": 0}
         try:
-            with sqlite3.connect(f"file:{dbfile}?mode=ro", uri=True, timeout=2) as db:
+            with closing(sqlite3.connect(f"file:{dbfile}?mode=ro", uri=True, timeout=2)) as db:
                 return fetch_desktop_events(db, since_id=since_id, limit=limit)
         except sqlite3.OperationalError:
             return {"events": [], "latest_event_id": 0}

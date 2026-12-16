@@ -1,5 +1,6 @@
 import base64
 from concurrent.futures import ThreadPoolExecutor
+from contextlib import closing
 from datetime import datetime, timezone
 from email.utils import format_datetime
 import json
@@ -66,7 +67,8 @@ class SessionTests(unittest.TestCase):
         content=(self.root/'openreview-sessions.enc').read_bytes()
         for secret in (b'fixture-user',b'fixture-credential',self.pool.get('fixture-user','fixture-credential',str(self.root)).token.encode()):
             self.assertNotIn(secret,content)
-        self.assertEqual((self.root/'openreview-sessions.enc').stat().st_mode & 0o777,0o600)
+        if os.name != "nt":
+            self.assertEqual((self.root/'openreview-sessions.enc').stat().st_mode & 0o777,0o600)
         newpool=SessionPool(self.factory,lambda:self.now)
         newpool.get('fixture-user','fixture-credential',str(self.root))
         self.assertEqual(self.factory.logins,1);self.assertEqual(self.factory.restores,1)
@@ -287,9 +289,9 @@ class DiagnosticsTests(unittest.TestCase):
     def test_error_history_survives_connection_and_recovers(self):
         with tempfile.TemporaryDirectory() as tmp:
             path=Path(tmp)/'state.sqlite3'
-            with sqlite3.connect(path) as db:
+            with closing(sqlite3.connect(path)) as db, db:
                 d.initialize(db);d.record(db,'paper',RequestFailure('rate_limit','/login',429,60).as_dict(),1000)
-            with sqlite3.connect(path) as db:
+            with closing(sqlite3.connect(path)) as db, db:
                 self.assertEqual(d.latest(db)['paper']['http_status'],429)
                 self.assertIsNone(d.latest(db)['paper']['resolved_at'])
                 d.resolved(db,'paper',1100)

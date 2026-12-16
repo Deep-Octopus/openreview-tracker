@@ -1,5 +1,6 @@
 """Run the real worker loop in subprocesses against a local Feishu HTTP fixture."""
 import base64
+from contextlib import closing
 import hashlib
 import hmac
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
@@ -46,7 +47,7 @@ class WorkerRuntimeTests(unittest.TestCase):
             result = subprocess.run([sys.executable, "-c", RUNNER], env=env,
                                     capture_output=True, text=True, timeout=15)
             self.assertEqual(result.returncode, 0, result.stderr)
-            with sqlite3.connect(dbpath) as db:
+            with closing(sqlite3.connect(dbpath)) as db:
                 self.assertEqual(db.execute("SELECT count(*) FROM snapshots").fetchone()[0], 1)
                 self.assertEqual(db.execute("SELECT attempts FROM outbox").fetchone()[0], 0)
 
@@ -66,7 +67,7 @@ w.main()
 """
         with tempfile.TemporaryDirectory() as tmp:
             path = str(Path(tmp)/'state.sqlite3')
-            with connect(path) as db:
+            with closing(connect(path)) as db, db:
                 db.execute('INSERT INTO checks VALUES (?, ?, ?)',('paper',1000,2))
             env=os.environ.copy()
             env.update(PAPER_IDS='paper',STATE_DB=path,FEISHU_WEBHOOK_URL='',POLL_INTERVAL_SECONDS='1800',
@@ -74,7 +75,7 @@ w.main()
             result=subprocess.run([sys.executable,'-c',runner],env=env,capture_output=True,text=True,timeout=15)
             self.assertEqual(result.returncode,0,result.stderr)
             self.assertIn('endpoint=/notes HTTP=403 retry_in=1800s',result.stderr)
-            with sqlite3.connect(path) as db:
+            with closing(sqlite3.connect(path)) as db:
                 self.assertEqual(db.execute('SELECT failures FROM checks').fetchone()[0],3)
                 self.assertEqual(latest(db)['paper']['http_status'],403)
                 self.assertEqual(db.execute('SELECT count(*) FROM outbox').fetchone()[0],1)
@@ -170,7 +171,7 @@ Path(os.environ['CALLED_LOG']).write_text(json.dumps(called))
                 path.write_text(json.dumps(data))
                 failures.append(True)
                 run_worker()
-                with sqlite3.connect(dbpath) as db:
+                with closing(sqlite3.connect(dbpath)) as db, db:
                     self.assertEqual(db.execute("SELECT count(*) FROM outbox").fetchone()[0], 1)
                     self.assertEqual(db.execute("SELECT failures FROM checks").fetchone()[0], 0)
                     db.execute("UPDATE outbox SET next_try=0")
@@ -179,7 +180,7 @@ Path(os.environ['CALLED_LOG']).write_text(json.dumps(called))
                 self.assertEqual(len(accepted), 2)
                 self.assertIn("6 → 8", accepted[-1])
                 self.assertEqual(invalid_signatures, [])
-                with sqlite3.connect(dbpath) as db:
+                with closing(sqlite3.connect(dbpath)) as db:
                     self.assertEqual(db.execute("SELECT count(*) FROM outbox").fetchone()[0], 0)
                     self.assertIsNotNone(db.execute("SELECT value FROM meta WHERE key='heartbeat'").fetchone())
         finally:

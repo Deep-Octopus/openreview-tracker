@@ -63,8 +63,9 @@ jobs:
       fail-fast: false
       matrix:
         include:
+          # GitHub retired macos-14; macos-15 is the Apple Silicon (arm64) runner.
           - label: macOS Apple Silicon (arm64)
-            os: macos-14
+            os: macos-15
             target: aarch64-apple-darwin
           # GitHub retired macos-13; macos-15-intel is the standard x86_64 Intel macOS runner.
           - label: macOS Intel (x86_64)

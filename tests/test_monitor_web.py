@@ -1,4 +1,6 @@
+from contextlib import closing
 import json
+import os
 from pathlib import Path
 import tempfile
 import unittest
@@ -176,7 +178,8 @@ class WebTests(unittest.TestCase):
         restored = Store(self.tmp.name)
         self.assertEqual(restored.data["config"]["password"], "private-password")
         self.assertEqual(restored.environment()["PAPER_IDS"], "paper")
-        self.assertEqual((Path(self.tmp.name) / "settings.key").stat().st_mode & 0o777, 0o600)
+        if os.name != "nt":
+            self.assertEqual((Path(self.tmp.name) / "settings.key").stat().st_mode & 0o777, 0o600)
 
     def test_blank_secrets_preserved_explicit_clear_pause_and_resume(self):
         self.setup_admin()
@@ -263,20 +266,18 @@ class WebTests(unittest.TestCase):
     def test_existing_snapshot_migrates_title_and_conference_without_network(self):
         self.setup_admin()
         self.post("settings", self.settings())
-        db = connect(str(Path(self.tmp.name) / "monitor.sqlite3"))
-        observe(db, "paper", {"paper": {"id": "paper", "content": {
-            "title": {"value": "Existing monitored paper"},
-            "venueid": {"value": "AAAI.org/2027/Conference/AISI"}}}})
-        db.close()
+        with closing(connect(str(Path(self.tmp.name) / "monitor.sqlite3"))) as db:
+            observe(db, "paper", {"paper": {"id": "paper", "content": {
+                "title": {"value": "Existing monitored paper"},
+                "venueid": {"value": "AAAI.org/2027/Conference/AISI"}}}})
         state = self.client.get("/api/state").json()
         self.assertEqual(state["monitors"][0]["title"], "Existing monitored paper")
         self.assertEqual(state["monitors"][0]["venue"], "AAAI 2027 AISI")
         self.assertEqual(state["baselines"], 1)
         self.assertEqual(self.post("monitors/paper/remove", {}).status_code, 200)
         self.assertEqual(self.client.get("/api/state").json()["papers"], [])
-        db = connect(str(Path(self.tmp.name) / "monitor.sqlite3"))
-        self.assertEqual(db.execute("SELECT count(*) FROM snapshots").fetchone()[0], 1)
-        db.close()
+        with closing(connect(str(Path(self.tmp.name) / "monitor.sqlite3"))) as db:
+            self.assertEqual(db.execute("SELECT count(*) FROM snapshots").fetchone()[0], 1)
 
     def test_new_credentials_only_saved_after_confirmation_and_never_returned(self):
         self.setup_admin()
@@ -547,81 +548,79 @@ class WebTests(unittest.TestCase):
         self.post("settings", self.settings())
         self.assertEqual(self.client.get("/api/monitors/missing/details").status_code, 404)
         self.assertFalse(self.client.get("/api/monitors/paper/details").json()["has_snapshot"])
-        db = connect(str(Path(self.tmp.name) / "monitor.sqlite3"))
-        observe(db, "paper", {"paper": {"id": "paper", "content": {"title": {"value": "Cached title"}, "abstract": {"value": "Cached abstract"}}},
-            "review": {"id": "review", "replyto": "paper", "invitations": ["Venue/-/Official_Review"],
-                       "content": {"summary": {"value": "Visible review"}, "rating": {"value": "6"}}}})
-        db.execute("INSERT OR REPLACE INTO checks VALUES ('paper',123,2)")
-        import time
-        now = time.time()
-        db.execute("INSERT INTO progress_cache(kind,key,body,checked_at,next_try) VALUES ('paper','paper',?,?,?)", (
-            json.dumps({'venue_id': 'Venue', 'windows': [{'kind': 'response', 'start': now-60, 'end': now+600,
-                        'source_url': 'https://openreview.net/invitation?id=response'}]}), now, now+3600))
-        db.commit()
-        queued = db.execute("SELECT count(*) FROM outbox").fetchone()[0]
-        with patch("app.openreview_sessions.ReadClient", side_effect=AssertionError("Must not access network")):
-            response = self.client.get("/api/monitors/paper/details")
-            home = self.client.get("/api/state").json()["monitors"][0]
-        self.assertEqual(response.status_code, 200)
-        body = response.json()
-        self.assertEqual(home["score_summary"], body["score_summary"])
-        self.assertEqual(home['progress'], body['progress'])
-        self.assertEqual(home['progress']['state'], 'author_response')
-        self.assertEqual(home['progress']['next_event']['key'], 'response_end')
-        self.assertEqual(home["score_summary"]["average"], 6)
-        self.assertEqual(home["score_summary"]["reviewers"][0]["score"]["numeric"], 6)
-        self.assertEqual(body["paper"]["abstract"], "Cached abstract")
-        self.assertEqual(body["counts"]["review"], 1)
-        self.assertEqual(body["last_success"], 123)
-        self.assertEqual(body["failures"], 2)
-        self.assertEqual(body["source"], "saved_snapshot")
-        self.assertNotIn("private-password", response.text)
-        self.assertNotIn(WEBHOOK, response.text)
-        self.assertEqual(db.execute("SELECT count(*) FROM outbox").fetchone()[0], queued)
-        self.post("monitors/paper/remove", {})
-        self.assertEqual(self.client.get("/api/monitors/paper/details").status_code, 404)
-        self.assertEqual(db.execute("SELECT count(*) FROM snapshots").fetchone()[0], 1)
-        db.close()
+        with closing(connect(str(Path(self.tmp.name) / "monitor.sqlite3"))) as db:
+            observe(db, "paper", {"paper": {"id": "paper", "content": {"title": {"value": "Cached title"}, "abstract": {"value": "Cached abstract"}}},
+                "review": {"id": "review", "replyto": "paper", "invitations": ["Venue/-/Official_Review"],
+                           "content": {"summary": {"value": "Visible review"}, "rating": {"value": "6"}}}})
+            db.execute("INSERT OR REPLACE INTO checks VALUES ('paper',123,2)")
+            import time
+            now = time.time()
+            db.execute("INSERT INTO progress_cache(kind,key,body,checked_at,next_try) VALUES ('paper','paper',?,?,?)", (
+                json.dumps({'venue_id': 'Venue', 'windows': [{'kind': 'response', 'start': now-60, 'end': now+600,
+                            'source_url': 'https://openreview.net/invitation?id=response'}]}), now, now+3600))
+            db.commit()
+            queued = db.execute("SELECT count(*) FROM outbox").fetchone()[0]
+            with patch("app.openreview_sessions.ReadClient", side_effect=AssertionError("Must not access network")):
+                response = self.client.get("/api/monitors/paper/details")
+                home = self.client.get("/api/state").json()["monitors"][0]
+            self.assertEqual(response.status_code, 200)
+            body = response.json()
+            self.assertEqual(home["score_summary"], body["score_summary"])
+            self.assertEqual(home['progress'], body['progress'])
+            self.assertEqual(home['progress']['state'], 'author_response')
+            self.assertEqual(home['progress']['next_event']['key'], 'response_end')
+            self.assertEqual(home["score_summary"]["average"], 6)
+            self.assertEqual(home["score_summary"]["reviewers"][0]["score"]["numeric"], 6)
+            self.assertEqual(body["paper"]["abstract"], "Cached abstract")
+            self.assertEqual(body["counts"]["review"], 1)
+            self.assertEqual(body["last_success"], 123)
+            self.assertEqual(body["failures"], 2)
+            self.assertEqual(body["source"], "saved_snapshot")
+            self.assertNotIn("private-password", response.text)
+            self.assertNotIn(WEBHOOK, response.text)
+            self.assertEqual(db.execute("SELECT count(*) FROM outbox").fetchone()[0], queued)
+            self.post("monitors/paper/remove", {})
+            self.assertEqual(self.client.get("/api/monitors/paper/details").status_code, 404)
+            self.assertEqual(db.execute("SELECT count(*) FROM snapshots").fetchone()[0], 1)
 
 
     def test_generic_shared_schedule_save_applies_to_all_papers_and_preserves_monitoring(self):
         self.setup_admin()
         data=self.settings();data['papers']=['one','two'];self.post('settings',data)
-        db=connect(str(Path(self.tmp.name)/'monitor.sqlite3'))
-        for pid in ('one','two'):
-            observe(db,pid,{pid:{'id':pid,'content':{'title':pid,'venueid':'Example.org/2028/Conference/Submission'}}})
-        queued=db.execute('SELECT count(*) FROM outbox').fetchone()[0]
-        self.post('pause',{})
-        inventory=self.client.get('/api/schedules').json()
-        self.assertEqual(len(inventory['venues']),1)
-        venue=inventory['venues'][0]
-        self.assertEqual(len(venue['papers']),2)
-        payload={'venue_id':venue['venue_id'],'revision':0,'source_url':'https://conference.example/2028/dates',
-                 'events':[{'key':'decision','date':'2027-11-30'}],'hidden_keys':[]}
-        result=self.post('schedules/save',payload)
-        self.assertEqual(result.status_code,200,result.text)
-        self.assertEqual(self.post('schedules/save',payload).status_code,409)
-        state=self.client.get('/api/state').json()
-        self.assertFalse(state['enabled'])
-        for monitor in state['monitors']:
-            self.assertEqual(monitor['progress']['next_announcement']['date'],'2027-11-30')
-            self.assertEqual(monitor['progress']['next_announcement']['source'],'manual')
-        self.assertEqual(self.client.get('/api/monitors/one/details').json()['progress'],state['monitors'][0]['progress'])
-        self.assertEqual(db.execute('SELECT count(*) FROM outbox').fetchone()[0],queued)
-        body=self.client.get('/api/schedules').text
-        self.assertNotIn('private-password',body);self.assertNotIn(WEBHOOK,body)
-        # Removing papers retains the conference's saved calendar for later reuse.
-        self.post('monitors/one/remove',{});self.post('monitors/two/remove',{})
-        retained=self.client.get('/api/schedules').json()['venues'][0]
-        self.assertEqual(retained['papers'],[]);self.assertEqual(retained['config']['revision'],1)
-        db.close()
+        with closing(connect(str(Path(self.tmp.name)/'monitor.sqlite3'))) as db:
+            for pid in ('one','two'):
+                observe(db,pid,{pid:{'id':pid,'content':{'title':pid,'venueid':'Example.org/2028/Conference/Submission'}}})
+            queued=db.execute('SELECT count(*) FROM outbox').fetchone()[0]
+            self.post('pause',{})
+            inventory=self.client.get('/api/schedules').json()
+            self.assertEqual(len(inventory['venues']),1)
+            venue=inventory['venues'][0]
+            self.assertEqual(len(venue['papers']),2)
+            payload={'venue_id':venue['venue_id'],'revision':0,'source_url':'https://conference.example/2028/dates',
+                     'events':[{'key':'decision','date':'2027-11-30'}],'hidden_keys':[]}
+            result=self.post('schedules/save',payload)
+            self.assertEqual(result.status_code,200,result.text)
+            self.assertEqual(self.post('schedules/save',payload).status_code,409)
+            state=self.client.get('/api/state').json()
+            self.assertFalse(state['enabled'])
+            for monitor in state['monitors']:
+                self.assertEqual(monitor['progress']['next_announcement']['date'],'2027-11-30')
+                self.assertEqual(monitor['progress']['next_announcement']['source'],'manual')
+            self.assertEqual(self.client.get('/api/monitors/one/details').json()['progress'],state['monitors'][0]['progress'])
+            self.assertEqual(db.execute('SELECT count(*) FROM outbox').fetchone()[0],queued)
+            body=self.client.get('/api/schedules').text
+            self.assertNotIn('private-password',body);self.assertNotIn(WEBHOOK,body)
+            # Removing papers retains the conference's saved calendar for later reuse.
+            self.post('monitors/one/remove',{});self.post('monitors/two/remove',{})
+            retained=self.client.get('/api/schedules').json()['venues'][0]
+            self.assertEqual(retained['papers'],[]);self.assertEqual(retained['config']['revision'],1)
 
     def test_schedule_auth_validation_and_refresh_job_use_bounded_subprocess(self):
         self.assertEqual(self.client.get('/api/schedules').status_code,401)
         self.assertEqual(self.post('schedules/save',{'venue_id':'V','revision':0}).status_code,401)
         self.setup_admin();self.post('settings',self.settings())
-        db=connect(str(Path(self.tmp.name)/'monitor.sqlite3'))
-        observe(db,'paper',{'paper':{'id':'paper','content':{'venueid':'Example.org/2028/Conference/Submission'}}})
+        with closing(connect(str(Path(self.tmp.name)/'monitor.sqlite3'))) as db:
+            observe(db,'paper',{'paper':{'id':'paper','content':{'venueid':'Example.org/2028/Conference/Submission'}}})
         venue='Example.org/2028/Conference'
         bad={'venue_id':venue,'revision':0,'source_url':'https://127.0.0.1/','events':[]}
         self.assertEqual(self.post('schedules/save',bad).status_code,400)
@@ -646,7 +645,6 @@ class WebTests(unittest.TestCase):
                 time.sleep(.01)
             self.assertEqual(job['status'],'done')
             self.assertEqual(run.call_args.args[0][1:3],['-m','app.schedule_probe'])
-        db.close()
 
 
 if __name__ == "__main__":

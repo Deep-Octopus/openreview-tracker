@@ -176,19 +176,27 @@ def adjust_schedules_after_wake(
         next_checks[pid] = float(next_checks[pid]) - sleep_gap
 
 
+def _resolve_home(home=None) -> Path:
+    if home is not None:
+        return Path(home)
+    try:
+        return Path.home()
+    except RuntimeError:
+        return Path.cwd()
+
+
 def default_data_dir(*, platform_name: str | None = None, env=None, home=None) -> Path:
     """Return the OS-standard per-user application data directory."""
     plat = (platform_name or sys.platform).lower()
     env_map = os.environ if env is None else env
-    home_path = Path.home() if home is None else Path(home)
     if plat == "darwin":
-        return home_path / "Library" / "Application Support" / "OpenReviewTracker"
+        return _resolve_home(home) / "Library" / "Application Support" / "OpenReviewTracker"
     if plat.startswith("win"):
         appdata = str(env_map.get("APPDATA") or "").strip()
         if appdata:
             return Path(appdata) / "OpenReviewTracker"
-        return home_path / "AppData" / "Roaming" / "OpenReviewTracker"
+        return _resolve_home(home) / "AppData" / "Roaming" / "OpenReviewTracker"
     xdg = str(env_map.get("XDG_DATA_HOME") or "").strip()
     if xdg:
         return Path(xdg) / "openreview-tracker"
-    return home_path / ".local" / "share" / "openreview-tracker"
+    return _resolve_home(home) / ".local" / "share" / "openreview-tracker"

@@ -13,6 +13,7 @@ fn main() {
             "check_for_updates",
             "install_update",
             "open_external_url",
+            "set_app_language",
         ]),
     );
     tauri_build::try_build(attributes).expect("failed to run tauri-build");

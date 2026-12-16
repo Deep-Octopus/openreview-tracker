@@ -1,4 +1,4 @@
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::process::Stdio;
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
@@ -6,7 +6,7 @@ use std::time::{Duration, Instant};
 use rand::RngCore;
 use serde::{Deserialize, Serialize};
 use tauri::image::Image;
-use tauri::menu::{Menu, MenuItem, PredefinedMenuItem};
+use tauri::menu::{CheckMenuItem, Menu, MenuItem, PredefinedMenuItem};
 use tauri::tray::{MouseButton, MouseButtonState, TrayIcon, TrayIconBuilder, TrayIconEvent};
 use tauri::{AppHandle, Manager, PhysicalPosition, Position, Rect, RunEvent, Size, Url, WindowEvent, Wry};
 use tauri_plugin_autostart::{MacosLauncher, ManagerExt as AutostartManagerExt};
@@ -20,7 +20,11 @@ const READY_PREFIX: &str = "OPENREVIEW_MONITOR_READY ";
 const TRAY_ID: &str = "openreview-tracker-tray";
 const MENU_OPEN_ID: &str = "tray_open";
 const MENU_SYNC_ID: &str = "tray_sync";
+const MENU_TOGGLE_ID: &str = "tray_toggle";
+const MENU_AUTOSTART_ID: &str = "tray_autostart";
+const MENU_UPDATE_ID: &str = "tray_update";
 const MENU_QUIT_ID: &str = "tray_quit";
+const LANGUAGE_FILE_NAME: &str = "ui-language.txt";
 const POPOVER_LABEL: &str = "tray-popover";
 const MAIN_LABEL: &str = "main";
 const POPOVER_LOGICAL_WIDTH: f64 = 368.0;
@@ -84,6 +88,8 @@ struct ApiStateResponse {
     enabled: bool,
     #[serde(default)]
     running: bool,
+    #[serde(default)]
+    language: Option<String>,
     #[serde(default)]
     monitors: Vec<MonitorStateItem>,
 }
@@ -149,37 +155,244 @@ struct UpdateCheckResponse {
     error: Option<String>,
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum AppLocale {
+    ZhCn,
+    ZhTw,
+    En,
+    Ja,
+    Ko,
+    De,
+}
+
+impl AppLocale {
+    fn as_code(self) -> &'static str {
+        match self {
+            AppLocale::ZhCn => "zh-CN",
+            AppLocale::ZhTw => "zh-TW",
+            AppLocale::En => "en",
+            AppLocale::Ja => "ja",
+            AppLocale::Ko => "ko",
+            AppLocale::De => "de",
+        }
+    }
+}
+
+fn clean_locale_tag(raw: &str) -> String {
+    let trimmed = raw.trim();
+    if trimmed.is_empty() {
+        return String::new();
+    }
+    let before_suffix = trimmed
+        .split(['.', '@', ';'])
+        .next()
+        .unwrap_or(trimmed)
+        .trim();
+    before_suffix.replace('_', "-").to_lowercase()
+}
+
+fn match_supported_locale(raw: &str) -> Option<AppLocale> {
+    let tag = clean_locale_tag(raw);
+    if tag.is_empty() || matches!(tag.as_str(), "c" | "posix" | "auto" | "default") {
+        return None;
+    }
+    let parts: Vec<&str> = tag.split('-').filter(|s| !s.is_empty()).collect();
+    let primary = *parts.first()?;
+    match primary {
+        "zh" => {
+            if parts[1..]
+                .iter()
+                .any(|sub| matches!(*sub, "tw" | "hk" | "mo" | "hant"))
+            {
+                Some(AppLocale::ZhTw)
+            } else {
+                Some(AppLocale::ZhCn)
+            }
+        }
+        "en" => Some(AppLocale::En),
+        "ja" => Some(AppLocale::Ja),
+        "ko" => Some(AppLocale::Ko),
+        "de" => Some(AppLocale::De),
+        _ => None,
+    }
+}
+
+fn normalize_locale(raw: &str) -> AppLocale {
+    match_supported_locale(raw).unwrap_or(AppLocale::En)
+}
+
+fn detect_locale_from_candidates<I, S>(candidates: I) -> AppLocale
+where
+    I: IntoIterator<Item = S>,
+    S: AsRef<str>,
+{
+    for item in candidates {
+        if let Some(loc) = match_supported_locale(item.as_ref()) {
+            return loc;
+        }
+    }
+    AppLocale::En
+}
+
+#[cfg(target_os = "macos")]
+fn read_macos_preferred_languages() -> Vec<String> {
+    let Ok(output) = std::process::Command::new("defaults")
+        .args(["read", "-g", "AppleLanguages"])
+        .output()
+    else {
+        return Vec::new();
+    };
+    if !output.status.success() {
+        return Vec::new();
+    }
+    let stdout = String::from_utf8_lossy(&output.stdout);
+    stdout
+        .lines()
+        .filter_map(|line| {
+            let cleaned = line
+                .trim()
+                .trim_matches(|c| c == '(' || c == ')' || c == ',' || c == '"' || c == '\'');
+            if cleaned.is_empty() {
+                None
+            } else {
+                Some(cleaned.to_string())
+            }
+        })
+        .collect()
+}
+
+fn detect_system_locale() -> AppLocale {
+    let mut env_candidates: Vec<String> = Vec::new();
+    for var in ["LC_ALL", "LC_MESSAGES", "LANGUAGE", "LANG"] {
+        if let Ok(val) = std::env::var(var) {
+            let trimmed = val.trim();
+            if trimmed.is_empty() {
+                continue;
+            }
+            if var == "LANGUAGE" {
+                for part in trimmed.split(':') {
+                    if !part.trim().is_empty() {
+                        env_candidates.push(part.trim().to_string());
+                    }
+                }
+            } else {
+                env_candidates.push(trimmed.to_string());
+            }
+        }
+    }
+
+    for candidate in &env_candidates {
+        if let Some(loc) = match_supported_locale(candidate) {
+            return loc;
+        }
+    }
+
+    // If an explicit non-C POSIX locale env var is set to an unsupported language (e.g. fr_FR.UTF-8),
+    // honor it and fall back strictly to English.
+    if env_candidates.iter().any(|c| {
+        let cleaned = clean_locale_tag(c);
+        !cleaned.is_empty() && cleaned != "c" && cleaned != "posix"
+    }) {
+        return AppLocale::En;
+    }
+
+    #[cfg(target_os = "macos")]
+    {
+        let langs = read_macos_preferred_languages();
+        if !langs.is_empty() {
+            return detect_locale_from_candidates(langs);
+        }
+    }
+
+    AppLocale::En
+}
+
+fn load_persisted_locale(data_dir: &Path) -> Option<AppLocale> {
+    let path = data_dir.join(LANGUAGE_FILE_NAME);
+    let content = std::fs::read_to_string(path).ok()?;
+    match_supported_locale(&content)
+}
+
+fn save_persisted_locale(data_dir: &Path, locale: AppLocale) {
+    let _ = std::fs::create_dir_all(data_dir);
+    let path = data_dir.join(LANGUAGE_FILE_NAME);
+    let _ = std::fs::write(path, locale.as_code());
+}
+
 #[derive(Clone, Copy)]
 struct Labels {
     starting: &'static str,
     open: &'static str,
     sync_now: &'static str,
+    pause_monitoring: &'static str,
+    resume_monitoring: &'static str,
+    launch_at_login: &'static str,
+    check_updates: &'static str,
     quit: &'static str,
-    zh: bool,
 }
 
-fn detect_labels() -> Labels {
-    let lang = std::env::var("LC_ALL")
-        .or_else(|_| std::env::var("LC_MESSAGES"))
-        .or_else(|_| std::env::var("LANG"))
-        .unwrap_or_default()
-        .to_lowercase();
-    if lang.starts_with("zh") {
-        Labels {
+fn labels_for(locale: AppLocale) -> Labels {
+    match locale {
+        AppLocale::ZhCn => Labels {
             starting: "正在启动本地监控服务…",
             open: "打开 OpenReview Tracker",
             sync_now: "立即同步全部论文",
+            pause_monitoring: "暂停监控",
+            resume_monitoring: "恢复监控",
+            launch_at_login: "开机自启动",
+            check_updates: "检查更新…",
             quit: "退出",
-            zh: true,
-        }
-    } else {
-        Labels {
+        },
+        AppLocale::ZhTw => Labels {
+            starting: "正在啟動本機監控服務…",
+            open: "開啟 OpenReview Tracker",
+            sync_now: "立即同步全部論文",
+            pause_monitoring: "暫停監控",
+            resume_monitoring: "恢復監控",
+            launch_at_login: "開機自動啟動",
+            check_updates: "檢查更新…",
+            quit: "結束",
+        },
+        AppLocale::En => Labels {
             starting: "Starting local monitor…",
             open: "Open OpenReview Tracker",
             sync_now: "Sync All Papers Now",
+            pause_monitoring: "Pause Monitoring",
+            resume_monitoring: "Resume Monitoring",
+            launch_at_login: "Launch at Login",
+            check_updates: "Check for Updates…",
             quit: "Quit",
-            zh: false,
-        }
+        },
+        AppLocale::Ja => Labels {
+            starting: "ローカル監視サービスを起動中…",
+            open: "OpenReview Tracker を開く",
+            sync_now: "全論文を今すぐ同期",
+            pause_monitoring: "監視を一時停止",
+            resume_monitoring: "監視を再開",
+            launch_at_login: "ログイン時に起動",
+            check_updates: "アップデートを確認…",
+            quit: "終了",
+        },
+        AppLocale::Ko => Labels {
+            starting: "로컬 모니터링 서비스 시작 중…",
+            open: "OpenReview Tracker 열기",
+            sync_now: "모든 논문 지금 동기화",
+            pause_monitoring: "모니터링 일시 중지",
+            resume_monitoring: "모니터링 재개",
+            launch_at_login: "로그인 시 자동 실행",
+            check_updates: "업데이트 확인…",
+            quit: "종료",
+        },
+        AppLocale::De => Labels {
+            starting: "Starte lokalen Überwachungsdienst…",
+            open: "OpenReview Tracker öffnen",
+            sync_now: "Alle Beiträge jetzt syncen",
+            pause_monitoring: "Überwachung pausieren",
+            resume_monitoring: "Überwachung fortsetzen",
+            launch_at_login: "Beim Anmelden starten",
+            check_updates: "Nach Updates suchen…",
+            quit: "Beenden",
+        },
     }
 }
 
@@ -191,9 +404,18 @@ fn plural_en(count: usize, singular: &str, plural: &str) -> String {
     }
 }
 
+fn plural_de(count: usize, singular: &str, plural: &str) -> String {
+    if count == 1 {
+        format!("1 {}", singular)
+    } else {
+        format!("{} {}", count, plural)
+    }
+}
+
 struct DesktopState {
     base_url: Option<String>,
     token: String,
+    data_dir: Option<PathBuf>,
     sidecar_pid: Option<u32>,
     unread_count: usize,
     last_event_id: Option<i64>,
@@ -201,6 +423,8 @@ struct DesktopState {
     enabled: bool,
     running: bool,
     error_count: usize,
+    autostart_enabled: bool,
+    locale: AppLocale,
     labels: Labels,
     last_popover_blur: Option<Instant>,
 }
@@ -209,10 +433,11 @@ struct SidecarHandle(AsyncMutex<Option<AsyncChild>>);
 struct PendingUpdateState(AsyncMutex<Option<Update>>);
 
 impl DesktopState {
-    fn new(token: String, labels: Labels) -> Self {
+    fn new(token: String, locale: AppLocale) -> Self {
         Self {
             base_url: None,
             token,
+            data_dir: None,
             sidecar_pid: None,
             unread_count: 0,
             last_event_id: None,
@@ -220,8 +445,23 @@ impl DesktopState {
             enabled: false,
             running: false,
             error_count: 0,
-            labels,
+            autostart_enabled: false,
+            locale,
+            labels: labels_for(locale),
             last_popover_blur: None,
+        }
+    }
+
+    fn set_locale(&mut self, locale: AppLocale) {
+        self.locale = locale;
+        self.labels = labels_for(locale);
+    }
+
+    fn toggle_menu_label(&self) -> &'static str {
+        if self.enabled {
+            self.labels.pause_monitoring
+        } else {
+            self.labels.resume_monitoring
         }
     }
 
@@ -229,36 +469,100 @@ impl DesktopState {
         if self.base_url.is_none() {
             return self.labels.starting.to_string();
         }
-        if self.labels.zh {
-            if self.active_count == 0 {
-                return "监控待命 · 暂无活跃论文".to_string();
+        match self.locale {
+            AppLocale::ZhCn => {
+                if self.active_count == 0 {
+                    return "监控待命 · 暂无活跃论文".to_string();
+                }
+                if !self.enabled {
+                    return format!("已暂停 · {} 篇论文", self.active_count);
+                }
+                if self.error_count > 0 {
+                    return format!("监控中 {} 篇 · {} 篇异常", self.active_count, self.error_count);
+                }
+                if self.running {
+                    return format!("监控中 {} 篇 · 正常", self.active_count);
+                }
+                format!("监控中 {} 篇 · 启动中", self.active_count)
             }
-            if !self.enabled {
-                return format!("已暂停 · {} 篇论文", self.active_count);
+            AppLocale::ZhTw => {
+                if self.active_count == 0 {
+                    return "監控待命 · 尚無活躍論文".to_string();
+                }
+                if !self.enabled {
+                    return format!("已暫停 · {} 篇論文", self.active_count);
+                }
+                if self.error_count > 0 {
+                    return format!("監控中 {} 篇 · {} 篇異常", self.active_count, self.error_count);
+                }
+                if self.running {
+                    return format!("監控中 {} 篇 · 正常", self.active_count);
+                }
+                format!("監控中 {} 篇 · 啟動中", self.active_count)
             }
-            if self.error_count > 0 {
-                return format!("监控中 {} 篇 · {} 篇异常", self.active_count, self.error_count);
+            AppLocale::En => {
+                if self.active_count == 0 {
+                    return "Idle · No active papers".to_string();
+                }
+                let papers_text = plural_en(self.active_count, "paper", "papers");
+                if !self.enabled {
+                    return format!("Paused · {}", papers_text);
+                }
+                if self.error_count > 0 {
+                    let err_text = plural_en(self.error_count, "error", "errors");
+                    return format!("Monitoring {} · {}", papers_text, err_text);
+                }
+                if self.running {
+                    return format!("Monitoring {} · OK", papers_text);
+                }
+                format!("Monitoring {} · Starting", papers_text)
             }
-            if self.running {
-                return format!("监控中 {} 篇 · 正常", self.active_count);
+            AppLocale::Ja => {
+                if self.active_count == 0 {
+                    return "待機中 · 監視論文なし".to_string();
+                }
+                if !self.enabled {
+                    return format!("一時停止 · {} 件", self.active_count);
+                }
+                if self.error_count > 0 {
+                    return format!("監視中 {} 件 · {} 件エラー", self.active_count, self.error_count);
+                }
+                if self.running {
+                    return format!("監視中 {} 件 · 正常", self.active_count);
+                }
+                format!("監視中 {} 件 · 起動中", self.active_count)
             }
-            format!("监控中 {} 篇 · 启动中", self.active_count)
-        } else {
-            if self.active_count == 0 {
-                return "Idle · No active papers".to_string();
+            AppLocale::Ko => {
+                if self.active_count == 0 {
+                    return "대기 중 · 활성 논문 없음".to_string();
+                }
+                if !self.enabled {
+                    return format!("일시 중지 · {}편", self.active_count);
+                }
+                if self.error_count > 0 {
+                    return format!("모니터링 {}편 · 오류 {}건", self.active_count, self.error_count);
+                }
+                if self.running {
+                    return format!("모니터링 {}편 · 정상", self.active_count);
+                }
+                format!("모니터링 {}편 · 시작 중", self.active_count)
             }
-            let papers_text = plural_en(self.active_count, "paper", "papers");
-            if !self.enabled {
-                return format!("Paused · {}", papers_text);
+            AppLocale::De => {
+                if self.active_count == 0 {
+                    return "Bereit · Keine aktiven Beiträge".to_string();
+                }
+                let papers_text = plural_de(self.active_count, "Beitrag", "Beiträge");
+                if !self.enabled {
+                    return format!("Pausiert · {}", papers_text);
+                }
+                if self.error_count > 0 {
+                    return format!("Aktiv {} · {} Fehler", papers_text, self.error_count);
+                }
+                if self.running {
+                    return format!("Aktiv {} · OK", papers_text);
+                }
+                format!("Aktiv {} · Startet", papers_text)
             }
-            if self.error_count > 0 {
-                let err_text = plural_en(self.error_count, "error", "errors");
-                return format!("Monitoring {} · {}", papers_text, err_text);
-            }
-            if self.running {
-                return format!("Monitoring {} · OK", papers_text);
-            }
-            format!("Monitoring {} · Starting", papers_text)
         }
     }
 
@@ -266,20 +570,26 @@ impl DesktopState {
         if self.unread_count == 0 {
             return self.labels.open.to_string();
         }
-        if self.labels.zh {
-            format!("{} ({} 条新动态)", self.labels.open, self.unread_count)
-        } else {
-            format!("{} ({} new)", self.labels.open, self.unread_count)
+        match self.locale {
+            AppLocale::ZhCn => format!("{} ({} 条新动态)", self.labels.open, self.unread_count),
+            AppLocale::ZhTw => format!("{} ({} 則新動態)", self.labels.open, self.unread_count),
+            AppLocale::En => format!("{} ({} new)", self.labels.open, self.unread_count),
+            AppLocale::Ja => format!("{}（{} 件の新着）", self.labels.open, self.unread_count),
+            AppLocale::Ko => format!("{} (새 알림 {}건)", self.labels.open, self.unread_count),
+            AppLocale::De => format!("{} ({} neu)", self.labels.open, self.unread_count),
         }
     }
 
     fn tooltip_text(&self) -> String {
         let base = format!("OpenReview Tracker — {}", self.status_summary());
         if self.unread_count > 0 {
-            if self.labels.zh {
-                format!("{}（{} 条未读）", base, self.unread_count)
-            } else {
-                format!("{} ({} unread)", base, self.unread_count)
+            match self.locale {
+                AppLocale::ZhCn => format!("{}（{} 条未读）", base, self.unread_count),
+                AppLocale::ZhTw => format!("{}（{} 則未讀）", base, self.unread_count),
+                AppLocale::En => format!("{} ({} unread)", base, self.unread_count),
+                AppLocale::Ja => format!("{}（未読 {} 件）", base, self.unread_count),
+                AppLocale::Ko => format!("{} (읽지 않음 {}건)", base, self.unread_count),
+                AppLocale::De => format!("{} ({} ungelesen)", base, self.unread_count),
             }
         } else {
             base
@@ -290,12 +600,25 @@ impl DesktopState {
 #[derive(Clone)]
 struct TrayHandles {
     open_item: MenuItem<Wry>,
+    sync_item: MenuItem<Wry>,
+    toggle_item: MenuItem<Wry>,
+    autostart_item: CheckMenuItem<Wry>,
+    update_item: MenuItem<Wry>,
+    quit_item: MenuItem<Wry>,
     tray: TrayIcon<Wry>,
 }
 
 impl TrayHandles {
     fn sync_from_state(&self, state: &DesktopState) {
         let _ = self.open_item.set_text(state.open_menu_label());
+        let _ = self.sync_item.set_text(state.labels.sync_now);
+        let _ = self.sync_item.set_enabled(state.active_count > 0);
+        let _ = self.toggle_item.set_text(state.toggle_menu_label());
+        let _ = self.toggle_item.set_enabled(state.active_count > 0);
+        let _ = self.autostart_item.set_text(state.labels.launch_at_login);
+        let _ = self.autostart_item.set_checked(state.autostart_enabled);
+        let _ = self.update_item.set_text(state.labels.check_updates);
+        let _ = self.quit_item.set_text(state.labels.quit);
         let _ = self.tray.set_tooltip(Some(state.tooltip_text()));
         #[cfg(target_os = "macos")]
         {
@@ -773,6 +1096,16 @@ async fn poll_sidecar_once(
                     guard.enabled = payload.enabled;
                     guard.running = payload.running;
                     guard.error_count = error_count;
+                    if let Some(raw_lang) = payload.language.as_deref() {
+                        if let Some(loc) = match_supported_locale(raw_lang) {
+                            if guard.locale != loc {
+                                guard.set_locale(loc);
+                                if let Some(dir) = guard.data_dir.clone() {
+                                    save_persisted_locale(&dir, loc);
+                                }
+                            }
+                        }
+                    }
                     handles.sync_from_state(&guard);
                 }
             }
@@ -1011,7 +1344,12 @@ fn get_desktop_info(app: AppHandle) -> DesktopInfoResponse {
 }
 
 #[tauri::command]
-fn set_autostart(app: AppHandle, enabled: bool) -> Result<AutostartResponse, String> {
+fn set_autostart(
+    app: AppHandle,
+    shared: tauri::State<'_, Arc<Mutex<DesktopState>>>,
+    handles: tauri::State<'_, TrayHandles>,
+    enabled: bool,
+) -> Result<AutostartResponse, String> {
     if enabled {
         app.autolaunch()
             .enable()
@@ -1022,7 +1360,28 @@ fn set_autostart(app: AppHandle, enabled: bool) -> Result<AutostartResponse, Str
             .map_err(|e| format!("Failed to disable launch at login: {}", e))?;
     }
     let actual = app.autolaunch().is_enabled().unwrap_or(enabled);
+    if let Ok(mut guard) = shared.lock() {
+        guard.autostart_enabled = actual;
+        handles.sync_from_state(&guard);
+    }
     Ok(AutostartResponse { enabled: actual })
+}
+
+#[tauri::command]
+fn set_app_language(
+    shared: tauri::State<'_, Arc<Mutex<DesktopState>>>,
+    handles: tauri::State<'_, TrayHandles>,
+    lang: String,
+) -> Result<String, String> {
+    let locale = normalize_locale(&lang);
+    if let Ok(mut guard) = shared.lock() {
+        guard.set_locale(locale);
+        if let Some(dir) = guard.data_dir.clone() {
+            save_persisted_locale(&dir, locale);
+        }
+        handles.sync_from_state(&guard);
+    }
+    Ok(locale.as_code().to_string())
 }
 
 #[tauri::command]
@@ -1216,9 +1575,9 @@ fn app_context() -> tauri::Context<Wry> {
 
 #[cfg_attr(mobile, tauri::mobile_entry_point)]
 pub fn run() {
-    let labels = detect_labels();
+    let initial_locale = detect_system_locale();
     let token = generate_desktop_token();
-    let shared = Arc::new(Mutex::new(DesktopState::new(token.clone(), labels)));
+    let shared = Arc::new(Mutex::new(DesktopState::new(token.clone(), initial_locale)));
     let http_client = reqwest::Client::builder()
         .timeout(Duration::from_secs(8))
         .build()
@@ -1258,17 +1617,60 @@ pub fn run() {
             check_for_updates,
             install_update,
             open_external_url,
+            set_app_language,
         ])
         .setup(move |app| {
             let app_handle = app.handle().clone();
 
+            // Resolve OS app data directory early so persisted UI language initializes the native tray menu immediately.
+            let data_dir = app
+                .path()
+                .app_data_dir()
+                .unwrap_or_else(|_| std::env::temp_dir().join("OpenReviewTracker"));
+            let _ = std::fs::create_dir_all(&data_dir);
+            let data_dir_str = data_dir.to_string_lossy().to_string();
+
+            let resolved_locale = load_persisted_locale(&data_dir).unwrap_or(initial_locale);
+            let autostart_now = app.autolaunch().is_enabled().unwrap_or(false);
+            let labels = labels_for(resolved_locale);
+            if let Ok(mut guard) = shared_setup.lock() {
+                guard.data_dir = Some(data_dir.clone());
+                guard.autostart_enabled = autostart_now;
+                guard.set_locale(resolved_locale);
+            }
+
             // Compact native right-click context menu (left click opens our custom React Popover!).
             let open_item = MenuItem::with_id(app, MENU_OPEN_ID, labels.open, true, None::<&str>)?;
-            let sync_item = MenuItem::with_id(app, MENU_SYNC_ID, labels.sync_now, true, None::<&str>)?;
-            let sep = PredefinedMenuItem::separator(app)?;
+            let sync_item = MenuItem::with_id(app, MENU_SYNC_ID, labels.sync_now, false, None::<&str>)?;
+            let toggle_item =
+                MenuItem::with_id(app, MENU_TOGGLE_ID, labels.resume_monitoring, false, None::<&str>)?;
+            let autostart_item = CheckMenuItem::with_id(
+                app,
+                MENU_AUTOSTART_ID,
+                labels.launch_at_login,
+                true,
+                autostart_now,
+                None::<&str>,
+            )?;
+            let update_item =
+                MenuItem::with_id(app, MENU_UPDATE_ID, labels.check_updates, true, None::<&str>)?;
+            let sep1 = PredefinedMenuItem::separator(app)?;
+            let sep2 = PredefinedMenuItem::separator(app)?;
             let quit_item = MenuItem::with_id(app, MENU_QUIT_ID, labels.quit, true, None::<&str>)?;
 
-            let menu = Menu::with_items(app, &[&open_item, &sync_item, &sep, &quit_item])?;
+            let menu = Menu::with_items(
+                app,
+                &[
+                    &open_item,
+                    &sync_item,
+                    &toggle_item,
+                    &sep1,
+                    &autostart_item,
+                    &update_item,
+                    &sep2,
+                    &quit_item,
+                ],
+            )?;
 
             let tray_icon = load_tray_icon()?;
             #[cfg(target_os = "macos")]
@@ -1288,8 +1690,16 @@ pub fn run() {
             let tray = tray_builder.build(app)?;
             let handles = TrayHandles {
                 open_item,
+                sync_item,
+                toggle_item,
+                autostart_item,
+                update_item,
+                quit_item,
                 tray: tray.clone(),
             };
+            if let Ok(guard) = shared_setup.lock() {
+                handles.sync_from_state(&guard);
+            }
 
             app.manage(handles.clone());
             app.manage(Arc::clone(&shared_setup));
@@ -1311,6 +1721,38 @@ pub fn run() {
                         post_sidecar_action(&c, &s, "/api/check-now").await;
                         poll_sidecar_once(&a, &c, &s, &h).await;
                     });
+                }
+                MENU_TOGGLE_ID => {
+                    let c = menu_client.clone();
+                    let s = Arc::clone(&menu_shared);
+                    let h = menu_handles.clone();
+                    let a = app.clone();
+                    tauri::async_runtime::spawn(async move {
+                        post_sidecar_action(&c, &s, "/api/toggle").await;
+                        poll_sidecar_once(&a, &c, &s, &h).await;
+                    });
+                }
+                MENU_AUTOSTART_ID => {
+                    let currently = app.autolaunch().is_enabled().unwrap_or(false);
+                    let target = !currently;
+                    let _ = if target {
+                        app.autolaunch().enable()
+                    } else {
+                        app.autolaunch().disable()
+                    };
+                    let actual = app.autolaunch().is_enabled().unwrap_or(target);
+                    if let Ok(mut guard) = menu_shared.lock() {
+                        guard.autostart_enabled = actual;
+                        menu_handles.sync_from_state(&guard);
+                    }
+                }
+                MENU_UPDATE_ID => {
+                    show_main_window(
+                        app,
+                        &menu_shared,
+                        &menu_handles,
+                        Some("/settings?tab=runtime".to_string()),
+                    );
                 }
                 MENU_QUIT_ID => {
                     terminate_sidecar_sync(&menu_shared);
@@ -1378,14 +1820,6 @@ pub fn run() {
                 });
             }
 
-            // Resolve OS app data directory for encrypted settings & SQLite state.
-            let data_dir = app
-                .path()
-                .app_data_dir()
-                .unwrap_or_else(|_| std::env::temp_dir().join("OpenReviewTracker"));
-            let _ = std::fs::create_dir_all(&data_dir);
-            let data_dir_str = data_dir.to_string_lossy().to_string();
-
             // Resolve and launch the zero-extraction --onedir Python sidecar executable
             // inside Tauri's Tokio async runtime (AppKit's setup callback has no Tokio reactor).
             let sidecar_exe = resolve_sidecar_executable(&app_handle)
@@ -1440,16 +1874,6 @@ pub fn run() {
 mod tests {
     use super::*;
 
-    fn en_labels() -> Labels {
-        Labels {
-            starting: "Starting local monitor…",
-            open: "Open OpenReview Tracker",
-            sync_now: "Sync All Papers Now",
-            quit: "Quit",
-            zh: false,
-        }
-    }
-
     #[test]
     fn generates_64_char_hex_token() {
         let t1 = generate_desktop_token();
@@ -1460,8 +1884,81 @@ mod tests {
     }
 
     #[test]
+    fn normalizes_six_locales_and_strictly_falls_back_to_english() {
+        let supported = [
+            ("zh-CN", AppLocale::ZhCn),
+            ("zh_CN.UTF-8", AppLocale::ZhCn),
+            ("zh-SG", AppLocale::ZhCn),
+            ("zh-Hans-CN", AppLocale::ZhCn),
+            ("zh", AppLocale::ZhCn),
+            ("zh-TW", AppLocale::ZhTw),
+            ("zh_TW.UTF-8", AppLocale::ZhTw),
+            ("zh-HK", AppLocale::ZhTw),
+            ("zh-MO", AppLocale::ZhTw),
+            ("zh-Hant", AppLocale::ZhTw),
+            ("en", AppLocale::En),
+            ("en-US", AppLocale::En),
+            ("en_GB.UTF-8", AppLocale::En),
+            ("ja", AppLocale::Ja),
+            ("ja-JP", AppLocale::Ja),
+            ("ja_JP.UTF-8", AppLocale::Ja),
+            ("ko", AppLocale::Ko),
+            ("ko-KR", AppLocale::Ko),
+            ("de", AppLocale::De),
+            ("de-DE", AppLocale::De),
+            ("de_DE.UTF-8@euro", AppLocale::De),
+        ];
+        for (raw, expected) in supported {
+            assert_eq!(normalize_locale(raw), expected, "input={}", raw);
+            assert_eq!(match_supported_locale(raw), Some(expected), "input={}", raw);
+        }
+
+        for unsupported in [
+            "fr",
+            "fr-FR",
+            "es",
+            "es-MX",
+            "pt-BR",
+            "ru_RU.UTF-8",
+            "it-IT",
+            "ar-SA",
+            "C",
+            "POSIX",
+            "",
+            "unknown-XX",
+        ] {
+            assert_eq!(match_supported_locale(unsupported), None, "input={}", unsupported);
+            assert_eq!(normalize_locale(unsupported), AppLocale::En, "input={}", unsupported);
+        }
+
+        assert_eq!(detect_locale_from_candidates(["fr-FR", "es-ES"]), AppLocale::En);
+        assert_eq!(detect_locale_from_candidates(["zh-HK", "en-US"]), AppLocale::ZhTw);
+        assert_eq!(detect_locale_from_candidates(["fr-FR", "de-AT"]), AppLocale::De);
+    }
+
+    #[test]
+    fn persists_and_migrates_desktop_locale_file() {
+        let dir = std::env::temp_dir().join(format!(
+            "openreview-tracker-lang-test-{}",
+            generate_desktop_token()
+        ));
+        save_persisted_locale(&dir, AppLocale::Ja);
+        assert_eq!(load_persisted_locale(&dir), Some(AppLocale::Ja));
+
+        // Legacy "zh" maps transparently to ZhCn
+        std::fs::write(dir.join(LANGUAGE_FILE_NAME), "zh").unwrap();
+        assert_eq!(load_persisted_locale(&dir), Some(AppLocale::ZhCn));
+
+        // Unsupported file content returns None so startup falls back safely
+        std::fs::write(dir.join(LANGUAGE_FILE_NAME), "fr-FR").unwrap();
+        assert_eq!(load_persisted_locale(&dir), None);
+
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
     fn formats_singular_and_plural_status_labels() {
-        let mut st = DesktopState::new("tok".into(), en_labels());
+        let mut st = DesktopState::new("tok".into(), AppLocale::En);
         assert_eq!(st.status_summary(), "Starting local monitor…");
         st.base_url = Some("http://127.0.0.1:8766".into());
         assert_eq!(st.status_summary(), "Idle · No active papers");
@@ -1469,10 +1966,12 @@ mod tests {
         st.active_count = 1;
         st.enabled = false;
         assert_eq!(st.status_summary(), "Paused · 1 paper");
+        assert_eq!(st.toggle_menu_label(), "Resume Monitoring");
 
         st.enabled = true;
         st.running = true;
         assert_eq!(st.status_summary(), "Monitoring 1 paper · OK");
+        assert_eq!(st.toggle_menu_label(), "Pause Monitoring");
 
         st.error_count = 1;
         assert_eq!(st.status_summary(), "Monitoring 1 paper · 1 error");
@@ -1483,6 +1982,36 @@ mod tests {
 
         st.unread_count = 2;
         assert_eq!(st.open_menu_label(), "Open OpenReview Tracker (2 new)");
+        assert!(st.tooltip_text().contains("(2 unread)"));
+    }
+
+    #[test]
+    fn renders_tray_menu_and_status_across_all_six_locales() {
+        let expectations = [
+            (AppLocale::ZhCn, "打开 OpenReview Tracker", "暂停监控", "监控中 2 篇 · 正常", "条未读"),
+            (AppLocale::ZhTw, "開啟 OpenReview Tracker", "暫停監控", "監控中 2 篇 · 正常", "則未讀"),
+            (AppLocale::En, "Open OpenReview Tracker", "Pause Monitoring", "Monitoring 2 papers · OK", "unread"),
+            (AppLocale::Ja, "OpenReview Tracker を開く", "監視を一時停止", "監視中 2 件 · 正常", "未読"),
+            (AppLocale::Ko, "OpenReview Tracker 열기", "모니터링 일시 중지", "모니터링 2편 · 정상", "읽지 않음"),
+            (AppLocale::De, "OpenReview Tracker öffnen", "Überwachung pausieren", "Aktiv 2 Beiträge · OK", "ungelesen"),
+        ];
+        for (locale, open_prefix, pause_label, summary, unread_marker) in expectations {
+            let mut st = DesktopState::new("tok".into(), locale);
+            st.base_url = Some("http://127.0.0.1:8766".into());
+            st.active_count = 2;
+            st.enabled = true;
+            st.running = true;
+            st.unread_count = 3;
+
+            assert!(st.open_menu_label().starts_with(open_prefix), "{:?}", locale);
+            assert_eq!(st.toggle_menu_label(), pause_label, "{:?}", locale);
+            assert_eq!(st.status_summary(), summary, "{:?}", locale);
+            assert!(st.tooltip_text().contains(unread_marker), "{:?}", locale);
+            assert!(!st.labels.sync_now.is_empty());
+            assert!(!st.labels.launch_at_login.is_empty());
+            assert!(!st.labels.check_updates.is_empty());
+            assert!(!st.labels.quit.is_empty());
+        }
     }
 
     #[test]
@@ -1636,6 +2165,7 @@ mod tests {
             "check_for_updates",
             "install_update",
             "open_external_url",
+            "set_app_language",
         ];
         let plugin_commands = [
             "plugin:window|show",

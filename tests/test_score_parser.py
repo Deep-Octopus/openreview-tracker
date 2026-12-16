@@ -454,7 +454,7 @@ class MultiConferenceScoreTests(unittest.TestCase):
         after = json.loads(json.dumps(before))
         # Change only a subscore (soundness: 3 -> 4) without changing overall_assessment!
         after["r2"]["content"]["soundness"]["value"] = "4 = Strong: Sufficient support."
-        card_pages = cards.update_cards("arr_paper", before, after)
+        card_pages = cards.update_cards("arr_paper", before, after, lang="zh-CN")
         text = json.dumps(card_pages, ensure_ascii=False)
         self.assertEqual(card_pages[0]["header"]["template"], "orange")
         self.assertIn("评审评分更新", text)

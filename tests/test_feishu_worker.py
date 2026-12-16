@@ -28,7 +28,7 @@ class MonitorTests(unittest.TestCase):
         self.tmp.cleanup()
 
     def test_initial_baseline_unchanged_and_restart(self):
-        w.observe(self.db, "paper", snapshot())
+        w.observe(self.db, "paper", snapshot(), lang="zh-CN")
         sent = []
         with patch.object(w.stop, "wait"):
             w.deliver(self.db, sent.append)
@@ -69,7 +69,7 @@ class MonitorTests(unittest.TestCase):
         self.assertIn("Response", text)
 
     def test_removed_notes_and_fields_and_length_limit(self):
-        text = w.describe_change("paper", snapshot(), {"paper": {"id": "paper", "content": {}}})
+        text = w.describe_change("paper", snapshot(), {"paper": {"id": "paper", "content": {}}}, lang="zh-CN")
         self.assertIn("不再可见", text)
         self.assertIn("移除字段", text)
         new = snapshot()

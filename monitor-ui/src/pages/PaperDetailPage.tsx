@@ -35,6 +35,7 @@ import {
   isRecentAccountFailover,
   outcomeMeta,
   progressBasisLabel,
+  scoreDimensionLabel,
 } from '../lib/labels';
 import {
   countdown,
@@ -345,18 +346,18 @@ export function PaperDetailPage() {
     if (!details) return [];
     const colMap = new Map<string, { field: string; label: string; scale?: number | null }>();
     (details.score_summary?.subscore_averages ?? []).forEach((s) => {
-      colMap.set(s.field, { field: s.field, label: s.label, scale: s.scale });
+      colMap.set(s.field, { field: s.field, label: scoreDimensionLabel(s.field, s.label, locale), scale: s.scale });
     });
     details.scores.forEach((row) => {
       (row.dimensions ?? []).forEach((dim) => {
         const key = dim.normalized_field || dim.field;
         if (dim.role === 'subscore' && !colMap.has(key)) {
-          colMap.set(key, { field: key, label: dim.label, scale: dim.scale_max });
+          colMap.set(key, { field: key, label: scoreDimensionLabel(key, dim.label, locale), scale: dim.scale_max });
         }
       });
     });
     return [...colMap.values()];
-  }, [details]);
+  }, [details, locale]);
 
   const hasPrimaryScoreCol = useMemo(
     () => Boolean(details?.scores.some((r) => r.score !== null)),
@@ -369,8 +370,10 @@ export function PaperDetailPage() {
 
   const primaryColLabel = useMemo(() => {
     const first = details?.scores.find((r) => r.score)?.score;
-    return first?.label || t('detail.colPrimary');
-  }, [details, t]);
+    return first
+      ? scoreDimensionLabel(first.normalized_field || first.field, first.label, locale)
+      : t('detail.colPrimary');
+  }, [details, locale, t]);
 
   const notesById = useMemo(() => {
     const map = new Map<string, PaperNote>();
@@ -1133,14 +1136,14 @@ export function PaperDetailPage() {
                   <span className="muted-meta">{t('detail.dimensionAverages')}</span>
                   {details.score_summary.groups.map((g) => (
                     <span key={`p-${g.field}`} className="subscore-pill subscore-pill--prominent tabular-nums">
-                      <span>{g.label}</span>
+                      <span>{scoreDimensionLabel(g.field, g.label, locale)}</span>
                       <strong>{formatAverage(g.average)}</strong>
                       {g.scale != null && <span className="subscore-scale">/{g.scale}</span>}
                     </span>
                   ))}
                   {details.score_summary.subscore_averages?.map((sub) => (
                     <span key={`s-${sub.field}`} className="subscore-pill tabular-nums">
-                      <span className="subscore-label">{sub.label}</span>
+                      <span className="subscore-label">{scoreDimensionLabel(sub.field, sub.label, locale)}</span>
                       <strong>{formatAverage(sub.average)}</strong>
                       {sub.scale != null && <span className="subscore-scale">/{sub.scale}</span>}
                     </span>

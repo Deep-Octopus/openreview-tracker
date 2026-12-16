@@ -33,11 +33,75 @@ export function outcomeMeta(
   return { label: translate('outcome.archived', undefined, locale), tone: 'muted' };
 }
 
+const CHECK_CATEGORY_KEYS: Record<string, I18nKey> = {
+  permission: 'check.cat.permission',
+  not_found: 'check.cat.not_found',
+  authentication: 'check.cat.authentication',
+  rate_limit: 'check.cat.rate_limit',
+  timeout: 'check.cat.timeout',
+  client_version: 'check.cat.client_version',
+  network: 'check.cat.network',
+  upstream: 'check.cat.upstream',
+  invalid_data: 'check.cat.invalid_data',
+  internal: 'check.cat.internal',
+};
+
+const DIMENSION_KEYS: Record<string, I18nKey> = {
+  rating: 'dim.rating',
+  score: 'dim.rating',
+  overall_assessment: 'dim.overallAssessment',
+  overall_evaluation: 'dim.overallEvaluation',
+  overall_rating: 'dim.overallRating',
+  overall_score: 'dim.overallRating',
+  overall_recommendation: 'dim.recommendation',
+  recommendation: 'dim.recommendation',
+  final_rating: 'dim.finalRating',
+  final_score: 'dim.finalRating',
+  final_assessment: 'dim.finalRating',
+  confidence: 'dim.confidence',
+  reviewer_confidence: 'dim.confidence',
+  confidence_score: 'dim.confidence',
+  expertise: 'dim.expertise',
+  reviewer_expertise: 'dim.expertise',
+  familiarity: 'dim.familiarity',
+  soundness: 'dim.soundness',
+  excitement: 'dim.excitement',
+  presentation: 'dim.presentation',
+  contribution: 'dim.contribution',
+  quality: 'dim.quality',
+  clarity: 'dim.clarity',
+  significance: 'dim.significance',
+  originality: 'dim.originality',
+  technical_quality: 'dim.technicalQuality',
+  novelty: 'dim.novelty',
+  impact: 'dim.impact',
+  reproducibility: 'dim.reproducibility',
+  empirical_rigor: 'dim.empiricalRigor',
+};
+
+export function scoreDimensionLabel(
+  field: string | null | undefined,
+  fallback?: string | null,
+  locale: SupportedLocale = getTimeLocale(),
+): string {
+  const norm = String(field || '')
+    .trim()
+    .toLowerCase()
+    .replace(/[\s-]+/g, '_');
+  const key = DIMENSION_KEYS[norm];
+  if (key) {
+    return translate(key, undefined, locale);
+  }
+  return (fallback && fallback.trim()) || String(field || '').replace(/_/g, ' ').trim();
+}
+
 export function checkFailureText(error: CheckError, locale: SupportedLocale = getTimeLocale()): string {
   if (error.category === 'mfa_required') {
     return translate('check.mfaRequired', undefined, locale);
   }
-  const parts = [error.summary, error.endpoint];
+  const catKey = error.category ? CHECK_CATEGORY_KEYS[error.category] : undefined;
+  const localizedSummary = catKey ? translate(catKey, undefined, locale) : error.summary;
+  const parts = [localizedSummary, error.endpoint];
   if (error.http_status) parts.push(`HTTP ${error.http_status}`);
   if (error.retry_after) {
     parts.push(translate('check.retryAfter', { seconds: Math.ceil(error.retry_after) }, locale));

@@ -42,10 +42,14 @@ function formatScoreDelta(delta: number): string {
 
 export function TrayPopoverPage() {
   const { state, now, refreshState } = useApp();
-  const { t, locale, isZh, resolvedTimezone } = useI18n();
+  const { t, locale, resolvedTimezone } = useI18n();
   const [syncing, setSyncing] = useState(false);
   const [toggling, setToggling] = useState(false);
   const [cachedUpdate, setCachedUpdate] = useState<UpdateCheckResult | null>(() => readCachedUpdateResult());
+
+  useEffect(() => {
+    document.title = t('tray.pageTitle');
+  }, [t]);
 
   // Make document background transparent so macOS transparent popover window shows rounded card cleanly.
   useEffect(() => {
@@ -163,15 +167,14 @@ export function TrayPopoverPage() {
     if (activeCount === 0) return t('tray.statusIdle');
     if (!enabled) return t('tray.statusPaused');
     if (errorCount > 0) {
-      return isZh
-        ? t('tray.statusErrors', { count: errorCount })
-        : `${errorCount} ${errorCount === 1 ? 'Error' : 'Errors'}`;
+      return errorCount === 1
+        ? t('tray.statusErrorsOne')
+        : t('tray.statusErrorsMany', { count: errorCount });
     }
-    if (isZh) {
-      return t('tray.statusMonitoring', { count: activeCount });
-    }
-    return `Monitoring · ${activeCount} ${activeCount === 1 ? 'paper' : 'papers'}`;
-  }, [activeCount, enabled, errorCount, isZh, t]);
+    return activeCount === 1
+      ? t('tray.statusMonitoringOne')
+      : t('tray.statusMonitoringMany', { count: activeCount });
+  }, [activeCount, enabled, errorCount, t]);
 
   const timeOpts = useMemo(
     () => ({ timeZone: resolvedTimezone, locale }),

@@ -19,14 +19,15 @@ import {
   sortMonitors,
 } from '../labels';
 import { extractErrorMessage, parseApiErrorMetadata } from '../api';
-import { translate } from '../../i18n';
-import { zh } from '../../i18n/zh';
-import { en } from '../../i18n/en';
+import { registerLocaleDictionary, translate } from '../../i18n';
+import { zhCN } from '../../i18n/locales/zh-CN';
+import { en } from '../../i18n/locales/en';
 import type { MonitorItem } from '../../types';
 
 const ts = (iso: string) => Date.parse(iso) / 1000;
 
 beforeEach(() => {
+  registerLocaleDictionary('zh-CN', zhCN);
   setTimeLocale('zh-CN');
   setDisplayTimeZone('Asia/Shanghai');
 });
@@ -290,7 +291,7 @@ describe('2FA error messaging, session badges, and structured 429 parsing', () =
 
 describe('i18n dictionaries and configurable local timezones', () => {
   it('keeps zh-CN and en dictionaries 100% aligned with interpolation', () => {
-    const zhKeys = Object.keys(zh).sort();
+    const zhKeys = Object.keys(zhCN).sort();
     const enKeys = Object.keys(en).sort();
     expect(enKeys).toEqual(zhKeys);
     expect(translate('dash.activeQuota', { active: 3, limit: 50 }, 'zh-CN')).toBe('活跃配额 3/50');

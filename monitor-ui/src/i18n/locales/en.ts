@@ -1,6 +1,4 @@
-import type { I18nKey } from './zh';
-
-export const en: Record<I18nKey, string> = {
+export const en = {
   // Common
   'common.loading': 'Loading…',
   'common.loadingPage': 'Loading page…',
@@ -29,6 +27,15 @@ export const en: Record<I18nKey, string> = {
   'common.operationFailed': 'Operation failed',
   'common.copied': 'Copied',
   'common.copyFailed': 'Clipboard access denied by browser; please copy manually.',
+
+  // API errors
+  'api.err401': 'Session expired; please sign in again.',
+  'api.err403': 'Request rejected or missing security header; please refresh.',
+  'api.err409': 'Conflict or action already in progress; please refresh.',
+  'api.err426': 'OpenReview client version outdated; upgrade openreview-py and retry.',
+  'api.err428': 'OpenReview account requires two-factor verification (2FA).',
+  'api.err429': 'Rate limited by OpenReview; please wait and retry.',
+  'api.errDefault': 'Request failed; please check your input or retry later.',
 
   // Topbar & Navigation
   'nav.mainAria': 'Main navigation',
@@ -71,6 +78,8 @@ export const en: Record<I18nKey, string> = {
   'status.runningDesc': 'Background polling healthy',
 
   // Auth page
+  'auth.pageTitle': 'Sign In · OpenReview Tracker',
+  'auth.setupPageTitle': 'Setup · OpenReview Tracker',
   'auth.loginTitle': 'Sign In to Monitor',
   'auth.setupTitle': 'Create Admin Password',
   'auth.loginCopy': 'Enter your admin password to view multi-dimensional review scores, updates, and conference schedules.',
@@ -171,6 +180,7 @@ export const en: Record<I18nKey, string> = {
   'card.removePaper': 'Remove Paper',
 
   // Paper Detail Page
+  'detail.pageTitle': '{title} · OpenReview Tracker',
   'detail.loading': 'Loading paper details…',
   'detail.loadFailed': 'Unable to load paper details',
   'detail.backToWorkspace': 'Back to Papers',
@@ -205,6 +215,7 @@ export const en: Record<I18nKey, string> = {
   'detail.colReviewer': 'Reviewer',
   'detail.colPrimary': 'Primary',
   'detail.colConfidence': 'Confidence',
+  'detail.confidenceTitle': 'Confidence: {value}',
   'detail.colReplies': 'Author Replies',
   'detail.replyCountUnit': '{count}',
   'detail.dimensionAverages': 'Averages:',
@@ -392,6 +403,17 @@ export const en: Record<I18nKey, string> = {
   'settings.tabAccounts': 'Accounts & 2FA',
   'settings.tabRuntime': 'Preferences & Runtime',
 
+  // Channel types
+  'channel.feishu': 'Feishu / Lark Bot',
+  'channel.email': 'Email (SMTP)',
+  'channel.telegram': 'Telegram Bot',
+  'channel.discord': 'Discord Webhook',
+  'channel.slack': 'Slack Webhook',
+  'channel.dingtalk': 'DingTalk Bot',
+  'channel.wecom': 'WeCom Bot',
+  'channel.bark': 'Bark (iOS Push)',
+  'channel.webhook': 'Generic JSON Webhook',
+
   // Multi-channel Notification Center
   'notif.centerTitle': 'Notification Channels',
   'notif.centerSubtitle': 'Enable multiple push channels simultaneously. Each channel retries independently so one outage never blocks others. All secrets stay encrypted at rest.',
@@ -515,6 +537,63 @@ export const en: Record<I18nKey, string> = {
   'runtime.logsNoMatch': 'No log lines match the current filter.',
   'runtime.logsEmpty': 'No runtime logs yet. Add a paper to start polling.',
 
+  // Timezones & Relative Time
+  'tz.auto': 'Auto (Browser Local)',
+  'tz.shanghai': 'Asia/Shanghai (UTC+8)',
+  'tz.utc': 'UTC (Coordinated Universal Time)',
+  'tz.newYork': 'America/New_York (US Eastern)',
+  'tz.losAngeles': 'America/Los_Angeles (US Pacific)',
+  'tz.london': 'Europe/London (UK)',
+  'tz.berlin': 'Europe/Berlin (CET/CEST)',
+  'tz.tokyo': 'Asia/Tokyo (JST UTC+9)',
+  'tz.singapore': 'Asia/Singapore (SGT UTC+8)',
+  'tz.sydney': 'Australia/Sydney (AEST/AEDT)',
+  'tz.tagShanghai': 'Asia/Shanghai',
+  'time.dateOnlySource': '{date} (source TZ {zone}, date-only)',
+  'time.dateOnlyUnknown': '{date} (date-only, TZ unspecified)',
+  'time.tba': 'TBA',
+  'time.tbaHint': 'Add conference milestones to show a countdown.',
+  'time.reached': 'Reached',
+  'time.reachedHint': 'Planned time reached; refer to official announcements.',
+  'time.countdownText': '{days}d {hms}',
+  'time.countdownHint': 'HH:MM:SS · {tz}',
+  'time.basisSource': 'Based on calendar date in {tz}',
+  'time.basisEstimated': 'Timezone unspecified; estimated in {tz}',
+  'time.datePassed': 'Date passed',
+  'time.today': 'Today',
+  'time.inDays': 'In {days}d',
+  'time.dateOnlyHint': 'Date-only milestone · {basis}',
+  'time.notChecked': 'Not checked yet',
+  'time.justNow': 'Just now',
+  'time.minsAgo': '{count}m ago',
+  'time.hrsAgo': '{count}h ago',
+
+  // Labels & Diagnostics
+  'check.mfaRequired': 'OpenReview requires two-factor verification · Background logins are paused to avoid rate limits; complete 2FA in Settings.',
+  'check.retryAfter': 'Retry in {seconds}s',
+  'check.rateLimitSuffix': '{details}; backing off automatically.',
+  'check.retrySuffix': '{details}; background retries will continue.',
+  'failover.prevAccount': 'previous account',
+  'failover.backupAccount': 'backup account',
+  'failover.mfa': 'Previous account ({from}) needed 2FA; switched automatically to {to}.',
+  'failover.permission': 'Previous account ({from}) lacked read access; switched automatically to {to}.',
+  'failover.session': 'Previous account ({from}) session expired; switched automatically to {to}.',
+  'session.activeDays': 'Active · {days}d left',
+  'session.activeHours': 'Active · {hours}h left',
+  'session.expiringMins': 'Expiring · {mins}m left',
+  'session.active': 'Active',
+  'session.mfaRequired': '2FA Required (login paused)',
+  'session.unverified': 'Unverified',
+  'progress.basisOpenreview': 'OpenReview Window',
+  'progress.basisOfficial': 'Official Schedule',
+  'progress.basisManual': 'Manual Schedule',
+  'progress.basisRecords': 'Visible Notes',
+  'progress.basisPending': 'Stage Pending',
+
+  // RichText
+  'richtext.imageFallback': 'Image',
+  'richtext.imageLink': 'Image: {label} ↗',
+
   // Modals
   'modal.archiveTitle': 'Archive Paper',
   'modal.archiveDesc': 'Archiving stops background polling and cancels pending reminders while preserving all scores, reviews, and threads.',
@@ -586,6 +665,13 @@ export const en: Record<I18nKey, string> = {
   'mfa.restartMfa': 'Restart Verification',
   'mfa.unverifiedHint': 'No active session yet. Start verification below to cache an encrypted session for background polling.',
   'mfa.expiredHint': 'Verification challenge expired. Start a fresh verification below.',
+  'mfa.expiredRestart': 'Verification challenge expired. Please restart verification.',
+  'mfa.loadStatusFailed': 'Failed to load verification status',
+  'mfa.startFailed': 'Failed to start verification',
+  'mfa.emailSent': 'Email verification code sent. Please check your inbox.',
+  'mfa.sendEmailFailed': 'Failed to send email verification code',
+  'mfa.verifyFailed': 'Verification code check failed',
+  'mfa.cancelFailed': 'Failed to cancel verification',
   'mfa.digitsOnly': 'Please enter digits only.',
 
   // Outcomes & labels
@@ -596,9 +682,14 @@ export const en: Record<I18nKey, string> = {
   'outcome.archived': 'Archived',
 
   // Tray Popover (Menu Bar)
+  'tray.pageTitle': 'OpenReview Tracker',
   'tray.statusMonitoring': 'Monitoring · {count}',
+  'tray.statusMonitoringOne': 'Monitoring · 1 paper',
+  'tray.statusMonitoringMany': 'Monitoring · {count} papers',
   'tray.statusPaused': 'Paused',
   'tray.statusErrors': '{count} Error',
+  'tray.statusErrorsOne': '1 Error',
+  'tray.statusErrorsMany': '{count} Errors',
   'tray.statusIdle': 'Idle · No active papers',
   'tray.syncAllTitle': 'Sync all papers now',
   'tray.openMainTitle': 'Open main window',
@@ -643,4 +734,7 @@ export const en: Record<I18nKey, string> = {
   'desktop.checkFailed': 'Update check failed: {error}',
   'desktop.installFailed': 'Auto-update failed: {error}',
   'desktop.releaseNotesLabel': 'Release Notes',
-};
+} as const;
+
+export type I18nKey = keyof typeof en;
+export type LocaleDictionary = Record<I18nKey, string>;

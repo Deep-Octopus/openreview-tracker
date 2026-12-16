@@ -1,4 +1,6 @@
-export const zh = {
+import type { LocaleDictionary } from './en';
+
+export const zhCN: LocaleDictionary = {
   // Common
   'common.loading': '加载中…',
   'common.loadingPage': '正在加载页面…',
@@ -27,6 +29,15 @@ export const zh = {
   'common.operationFailed': '操作失败',
   'common.copied': '已复制',
   'common.copyFailed': '当前浏览器不允许写入剪贴板，请手动复制',
+
+  // API errors
+  'api.err401': '登录会话已失效，请重新登录。',
+  'api.err403': '请求被拒绝或缺少安全头，请刷新后重试。',
+  'api.err409': '状态冲突或正在执行中，请刷新后重试。',
+  'api.err426': 'OpenReview 客户端版本过旧，服务端拒绝请求，请升级 openreview-py 后重试。',
+  'api.err428': 'OpenReview 账号需要完成双因素验证（2FA）。',
+  'api.err429': '请求过于频繁或 OpenReview 暂时限流，请稍后再试。',
+  'api.errDefault': '请求处理失败，请检查输入或稍后重试。',
 
   // Topbar & Navigation
   'nav.mainAria': '主导航',
@@ -69,6 +80,8 @@ export const zh = {
   'status.runningDesc': '后台持续轮询正常',
 
   // Auth page
+  'auth.pageTitle': '登录 · OpenReview Tracker',
+  'auth.setupPageTitle': '初始化设置 · OpenReview Tracker',
   'auth.loginTitle': '登录学术监控台',
   'auth.setupTitle': '初始化管理密码',
   'auth.loginCopy': '输入管理员密码，查看论文多维评分、评审动态与会议日程。',
@@ -169,6 +182,7 @@ export const zh = {
   'card.removePaper': '移除论文',
 
   // Paper Detail Page
+  'detail.pageTitle': '{title} · OpenReview Tracker',
   'detail.loading': '正在读取论文详情…',
   'detail.loadFailed': '无法加载论文详情',
   'detail.backToWorkspace': '返回论文工作台',
@@ -203,6 +217,7 @@ export const zh = {
   'detail.colReviewer': '审稿人',
   'detail.colPrimary': '主评分',
   'detail.colConfidence': '置信度',
+  'detail.confidenceTitle': '置信度：{value}',
   'detail.colReplies': '作者回复',
   'detail.replyCountUnit': '{count} 条',
   'detail.dimensionAverages': '维度均分：',
@@ -390,6 +405,17 @@ export const zh = {
   'settings.tabAccounts': 'OpenReview 账号与 MFA',
   'settings.tabRuntime': '显示偏好与运行日志',
 
+  // Channel types
+  'channel.feishu': '飞书 / Lark 机器人',
+  'channel.email': 'Email (SMTP)',
+  'channel.telegram': 'Telegram Bot',
+  'channel.discord': 'Discord Webhook',
+  'channel.slack': 'Slack Webhook',
+  'channel.dingtalk': '钉钉自定义机器人',
+  'channel.wecom': '企业微信群机器人',
+  'channel.bark': 'Bark (iOS 推送)',
+  'channel.webhook': '通用 JSON Webhook',
+
   // Multi-channel Notification Center
   'notif.centerTitle': '多渠道通知中心',
   'notif.centerSubtitle': '支持同时启用多个推送渠道，单渠道故障自动退避隔离，互不阻塞。所有密钥与 Webhook 均加密存储且绝不回显。',
@@ -513,7 +539,64 @@ export const zh = {
   'runtime.logsNoMatch': '没有匹配当前关键词的日志记录。',
   'runtime.logsEmpty': '暂无运行记录，添加监控论文后将在此输出后台轮询日志。',
 
-  // Modals (Archive, Unarchive, Remove, ScorePrefs, Transfer, MFA)
+  // Timezones & Relative Time
+  'tz.auto': '自动（浏览器本地时区）',
+  'tz.shanghai': 'Asia/Shanghai (北京时间 UTC+8)',
+  'tz.utc': 'UTC (协调世界时)',
+  'tz.newYork': 'America/New_York (美东时间)',
+  'tz.losAngeles': 'America/Los_Angeles (美西时间)',
+  'tz.london': 'Europe/London (伦敦时间)',
+  'tz.berlin': 'Europe/Berlin (中欧时间)',
+  'tz.tokyo': 'Asia/Tokyo (东京时间 UTC+9)',
+  'tz.singapore': 'Asia/Singapore (新加坡时间 UTC+8)',
+  'tz.sydney': 'Australia/Sydney (悉尼时间)',
+  'tz.tagShanghai': '北京时间',
+  'time.dateOnlySource': '{date}（来源时区 {zone}，未注明时刻）',
+  'time.dateOnlyUnknown': '{date}（未注明时刻和时区）',
+  'time.tba': '时间待公布',
+  'time.tbaHint': '补充会议日程后自动显示倒计时。',
+  'time.reached': '已到计划时间',
+  'time.reachedHint': '等待最新进展；请以会议实际公布为准。',
+  'time.countdownText': '{days} 天 {hms}',
+  'time.countdownHint': '时 / 分 / 秒 · {tz}',
+  'time.basisSource': '按来源时区 {tz} 的日历日期计算',
+  'time.basisEstimated': '未注明时区，按 {tz} 日期估算',
+  'time.datePassed': '已过计划日期',
+  'time.today': '今天',
+  'time.inDays': '还有 {days} 天',
+  'time.dateOnlyHint': '仅公布日期，不计时分秒 · {basis}',
+  'time.notChecked': '尚未成功检查',
+  'time.justNow': '刚刚',
+  'time.minsAgo': '{count} 分钟前',
+  'time.hrsAgo': '{count} 小时前',
+
+  // Labels & Diagnostics
+  'check.mfaRequired': 'OpenReview 要求完成双因素验证 · 后台已暂停该账号登录请求以避免限流，请前往设置完成 2FA 验证。',
+  'check.retryAfter': '建议等待 {seconds} 秒后重试',
+  'check.rateLimitSuffix': '{details}；后台已按冷却窗口退避等待。',
+  'check.retrySuffix': '{details}；后台将持续重试。',
+  'failover.prevAccount': '原账号',
+  'failover.backupAccount': '备用账号',
+  'failover.mfa': '原账号（{from}）需重新验证，已自动切换至 {to} 继续监控',
+  'failover.permission': '原账号（{from}）无读取权限，已自动切换至 {to} 继续监控',
+  'failover.session': '原账号（{from}）会话失效，已自动切换至 {to} 继续监控',
+  'session.activeDays': '会话有效 · 剩余 {days} 天',
+  'session.activeHours': '会话有效 · 剩余 {hours} 小时',
+  'session.expiringMins': '会话即将过期 · 剩余 {mins} 分钟',
+  'session.active': '会话有效',
+  'session.mfaRequired': '需要 2FA 验证（后台已暂停登录）',
+  'session.unverified': '未验证',
+  'progress.basisOpenreview': 'OpenReview 窗口',
+  'progress.basisOfficial': '官方日程推算',
+  'progress.basisManual': '手动日程推算',
+  'progress.basisRecords': '可见记录',
+  'progress.basisPending': '阶段待确认',
+
+  // RichText
+  'richtext.imageFallback': '图片',
+  'richtext.imageLink': '图片：{label} ↗',
+
+  // Modals
   'modal.archiveTitle': '完成监控并归档',
   'modal.archiveDesc': '归档后将立即停止后台轮询并撤回未发送的日程提醒，同时完整保留历史评分、评审全文与讨论线程，随时可恢复监控。',
   'modal.outcomeOptional': '最终结果（可选）',
@@ -584,6 +667,13 @@ export const zh = {
   'mfa.restartMfa': '重新开始验证',
   'mfa.unverifiedHint': '当前账号尚未建立有效登录会话。点击下方按钮发起一次验证，完成后将加密保存会话供后台复用。',
   'mfa.expiredHint': '本次验证请求已过期，请点击下方按钮重新开始。',
+  'mfa.expiredRestart': '验证请求已过期，请重新开始验证登录。',
+  'mfa.loadStatusFailed': '读取验证状态失败',
+  'mfa.startFailed': '启动验证失败',
+  'mfa.emailSent': '邮箱验证码已发送，请查收邮件。',
+  'mfa.sendEmailFailed': '发送邮箱验证码失败',
+  'mfa.verifyFailed': '验证码校验失败',
+  'mfa.cancelFailed': '取消验证失败',
   'mfa.digitsOnly': '请填写纯数字验证码。',
 
   // Outcomes & labels
@@ -594,9 +684,14 @@ export const zh = {
   'outcome.archived': '已归档',
 
   // Tray Popover (Menu Bar)
+  'tray.pageTitle': 'OpenReview Tracker',
   'tray.statusMonitoring': '监控中 · {count} 篇',
+  'tray.statusMonitoringOne': '监控中 · 1 篇',
+  'tray.statusMonitoringMany': '监控中 · {count} 篇',
   'tray.statusPaused': '已暂停',
   'tray.statusErrors': '{count} 篇异常',
+  'tray.statusErrorsOne': '1 篇异常',
+  'tray.statusErrorsMany': '{count} 篇异常',
   'tray.statusIdle': '待命 · 暂无活跃论文',
   'tray.syncAllTitle': '立即同步全部论文',
   'tray.openMainTitle': '打开主窗口',
@@ -641,6 +736,4 @@ export const zh = {
   'desktop.checkFailed': '检查更新失败：{error}',
   'desktop.installFailed': '自动更新失败：{error}',
   'desktop.releaseNotesLabel': '更新说明',
-} as const;
-
-export type I18nKey = keyof typeof zh;
+};

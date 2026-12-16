@@ -3356,25 +3356,113 @@ dialog.ui-dialog--drawer.ui-dialog--md {
    Milestone 2: i18n Toggle, Multi-Channel Center, Score Delta & History, Export
    ========================================================================== */
 
+.lang-switcher {
+  position: relative;
+  flex-shrink: 0;
+}
+
 .lang-toggle-btn {
   display: inline-flex;
   align-items: center;
   gap: 5px;
   height: 32px;
-  padding: 0 10px;
+  padding: 0 9px;
   border-radius: var(--radius-sm);
   border: 1px solid var(--border);
   background: var(--surface);
   color: var(--ink-secondary);
   font-size: 12.5px;
   font-weight: 500;
+  white-space: nowrap;
+  cursor: pointer;
   transition: background-color 0.14s ease, border-color 0.14s ease, color 0.14s ease;
 }
 
-.lang-toggle-btn:hover {
+.lang-toggle-btn:hover,
+.lang-toggle-btn.is-open {
   background: var(--surface-subtle);
   border-color: var(--border-strong);
   color: var(--ink);
+}
+
+.lang-toggle-code {
+  line-height: 1;
+}
+
+.lang-toggle-caret {
+  opacity: 0.72;
+  transition: transform 0.16s ease;
+}
+
+.lang-toggle-btn.is-open .lang-toggle-caret {
+  transform: rotate(180deg);
+}
+
+.lang-menu {
+  position: absolute;
+  top: calc(100% + 6px);
+  right: 0;
+  min-width: 176px;
+  padding: 5px;
+  border-radius: var(--radius-md);
+  border: 1px solid var(--border-strong);
+  background: var(--surface);
+  box-shadow: var(--shadow-lg, 0 12px 28px rgba(15, 23, 42, 0.12));
+  z-index: 60;
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  animation: popIn 0.14s cubic-bezier(0.16, 1, 0.3, 1);
+}
+
+.lang-menu-item {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+  width: 100%;
+  padding: 7px 9px;
+  border: none;
+  border-radius: var(--radius-sm);
+  background: transparent;
+  color: var(--ink-secondary);
+  font-size: 13px;
+  font-weight: 500;
+  text-align: left;
+  cursor: pointer;
+  transition: background-color 0.12s ease, color 0.12s ease;
+}
+
+.lang-menu-item:hover {
+  background: var(--surface-subtle);
+  color: var(--ink);
+}
+
+.lang-menu-item.is-active {
+  background: var(--accent-soft);
+  color: var(--accent);
+  font-weight: 600;
+}
+
+.lang-menu-label {
+  white-space: nowrap;
+}
+
+.lang-menu-right {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  flex-shrink: 0;
+}
+
+.lang-menu-tag {
+  font-family: var(--font-mono);
+  font-size: 10.5px;
+  opacity: 0.68;
+}
+
+.lang-menu-check {
+  color: var(--accent);
 }
 
 .auth-top-row {

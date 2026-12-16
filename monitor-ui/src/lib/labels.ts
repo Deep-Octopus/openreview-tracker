@@ -1,22 +1,23 @@
 import type { AccountFailoverInfo, AccountInfo, ArchiveOutcome, CheckError, MonitorItem } from '../types';
+import type { I18nKey } from '../i18n/locales/en';
+import { translate } from '../i18n/store';
 import { countdown, getTimeLocale, type SupportedLocale } from './time';
 
 export const OUTCOME_OPTIONS: Array<{
   value: Exclude<ArchiveOutcome, null>;
-  label: string;
-  labelEn: string;
+  labelKey: I18nKey;
   tone: 'good' | 'danger' | 'muted' | 'info';
 }> = [
-  { value: 'accepted', label: '已录用', labelEn: 'Accepted', tone: 'good' },
-  { value: 'rejected', label: '未录用', labelEn: 'Rejected', tone: 'danger' },
-  { value: 'withdrawn', label: '已撤稿', labelEn: 'Withdrawn', tone: 'muted' },
-  { value: 'completed', label: '已完成', labelEn: 'Completed', tone: 'info' },
+  { value: 'accepted', labelKey: 'outcome.accepted', tone: 'good' },
+  { value: 'rejected', labelKey: 'outcome.rejected', tone: 'danger' },
+  { value: 'withdrawn', labelKey: 'outcome.withdrawn', tone: 'muted' },
+  { value: 'completed', labelKey: 'outcome.completed', tone: 'info' },
 ];
 
 export function outcomeOptionsForLocale(locale: SupportedLocale = getTimeLocale()) {
   return OUTCOME_OPTIONS.map((item) => ({
     value: item.value,
-    label: locale === 'en' ? item.labelEn : item.label,
+    label: translate(item.labelKey, undefined, locale),
     tone: item.tone,
   }));
 }
@@ -27,31 +28,25 @@ export function outcomeMeta(
 ): { label: string; tone: 'good' | 'danger' | 'muted' | 'info' } {
   const found = OUTCOME_OPTIONS.find((item) => item.value === outcome);
   if (found) {
-    return { label: locale === 'en' ? found.labelEn : found.label, tone: found.tone };
+    return { label: translate(found.labelKey, undefined, locale), tone: found.tone };
   }
-  return { label: locale === 'en' ? 'Archived' : '已归档', tone: 'muted' };
+  return { label: translate('outcome.archived', undefined, locale), tone: 'muted' };
 }
 
 export function checkFailureText(error: CheckError, locale: SupportedLocale = getTimeLocale()): string {
-  const isEn = locale === 'en';
   if (error.category === 'mfa_required') {
-    return isEn
-      ? 'OpenReview requires two-factor verification · Background logins are paused to avoid rate limits; complete 2FA in Settings.'
-      : 'OpenReview 要求完成双因素验证 · 后台已暂停该账号登录请求以避免限流，请前往设置完成 2FA 验证。';
+    return translate('check.mfaRequired', undefined, locale);
   }
   const parts = [error.summary, error.endpoint];
   if (error.http_status) parts.push(`HTTP ${error.http_status}`);
   if (error.retry_after) {
-    parts.push(isEn ? `Retry in ${Math.ceil(error.retry_after)}s` : `建议等待 ${Math.ceil(error.retry_after)} 秒后重试`);
+    parts.push(translate('check.retryAfter', { seconds: Math.ceil(error.retry_after) }, locale));
   }
+  const details = parts.join(' · ');
   if (error.category === 'rate_limit') {
-    return isEn
-      ? `${parts.join(' · ')}; backing off automatically.`
-      : `${parts.join(' · ')}；后台已按冷却窗口退避等待。`;
+    return translate('check.rateLimitSuffix', { details }, locale);
   }
-  return isEn
-    ? `${parts.join(' · ')}; background retries will continue.`
-    : `${parts.join(' · ')}；后台将持续重试。`;
+  return translate('check.retrySuffix', { details }, locale);
 }
 
 const FAILOVER_NOTICE_WINDOW_SECONDS = 7 * 86400;
@@ -70,25 +65,15 @@ export function accountFailoverText(
   failover: AccountFailoverInfo,
   locale: SupportedLocale = getTimeLocale(),
 ): string {
-  const isEn = locale === 'en';
-  const from = failover.from_label || (isEn ? 'previous account' : '原账号');
-  const to = failover.to_label || (isEn ? 'backup account' : '备用账号');
-  if (isEn) {
-    if (failover.reason === 'mfa_required') {
-      return `Previous account (${from}) needed 2FA; switched automatically to ${to}.`;
-    }
-    if (failover.reason === 'permission') {
-      return `Previous account (${from}) lacked read access; switched automatically to ${to}.`;
-    }
-    return `Previous account (${from}) session expired; switched automatically to ${to}.`;
-  }
+  const from = failover.from_label || translate('failover.prevAccount', undefined, locale);
+  const to = failover.to_label || translate('failover.backupAccount', undefined, locale);
   if (failover.reason === 'mfa_required') {
-    return `原账号（${from}）需重新验证，已自动切换至 ${to} 继续监控`;
+    return translate('failover.mfa', { from, to }, locale);
   }
   if (failover.reason === 'permission') {
-    return `原账号（${from}）无读取权限，已自动切换至 ${to} 继续监控`;
+    return translate('failover.permission', { from, to }, locale);
   }
-  return `原账号（${from}）会话失效，已自动切换至 ${to} 继续监控`;
+  return translate('failover.session', { from, to }, locale);
 }
 
 export function accountSessionBadge(
@@ -96,42 +81,40 @@ export function accountSessionBadge(
   now: number,
   locale: SupportedLocale = getTimeLocale(),
 ): { label: string; tone: 'good' | 'warn' | 'muted' } {
-  const isEn = locale === 'en';
   if (acc.auth_status === 'authenticated') {
     const remaining = acc.expires_at ? Math.max(0, acc.expires_at - now) : 0;
     if (remaining >= 86400) {
       const days = Math.max(1, Math.floor(remaining / 86400));
-      return { label: isEn ? `Active · ${days}d left` : `会话有效 · 剩余 ${days} 天`, tone: 'good' };
+      return { label: translate('session.activeDays', { days }, locale), tone: 'good' };
     }
     if (remaining >= 3600) {
       const hours = Math.max(1, Math.floor(remaining / 3600));
-      return { label: isEn ? `Active · ${hours}h left` : `会话有效 · 剩余 ${hours} 小时`, tone: 'good' };
+      return { label: translate('session.activeHours', { hours }, locale), tone: 'good' };
     }
     if (remaining > 0) {
       const mins = Math.max(1, Math.ceil(remaining / 60));
-      return { label: isEn ? `Expiring · ${mins}m left` : `会话即将过期 · 剩余 ${mins} 分钟`, tone: 'warn' };
+      return { label: translate('session.expiringMins', { mins }, locale), tone: 'warn' };
     }
-    return { label: isEn ? 'Active' : '会话有效', tone: 'good' };
+    return { label: translate('session.active', undefined, locale), tone: 'good' };
   }
   if (acc.auth_status === 'mfa_required' || acc.mfa_blocked) {
     return {
-      label: isEn ? '2FA Required (login paused)' : '需要 2FA 验证（后台已暂停登录）',
+      label: translate('session.mfaRequired', undefined, locale),
       tone: 'warn',
     };
   }
-  return { label: isEn ? 'Unverified' : '未验证', tone: 'muted' };
+  return { label: translate('session.unverified', undefined, locale), tone: 'muted' };
 }
 
 export function progressBasisLabel(basis?: string, locale: SupportedLocale = getTimeLocale()): string {
-  const map: Record<string, { zh: string; en: string }> = {
-    openreview: { zh: 'OpenReview 窗口', en: 'OpenReview Window' },
-    official: { zh: '官方日程推算', en: 'Official Schedule' },
-    manual: { zh: '手动日程推算', en: 'Manual Schedule' },
-    records: { zh: '可见记录', en: 'Visible Notes' },
+  const map: Record<string, I18nKey> = {
+    openreview: 'progress.basisOpenreview',
+    official: 'progress.basisOfficial',
+    manual: 'progress.basisManual',
+    records: 'progress.basisRecords',
   };
-  const found = basis ? map[basis] : undefined;
-  if (found) return locale === 'en' ? found.en : found.zh;
-  return locale === 'en' ? 'Stage Pending' : '阶段待确认';
+  const key = basis ? map[basis] : undefined;
+  return translate(key ?? 'progress.basisPending', undefined, locale);
 }
 
 export function canonicalVenueId(monitor: Pick<MonitorItem, 'venue_id' | 'progress'>): string {

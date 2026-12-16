@@ -1,18 +1,23 @@
-import React, { useId, useState } from 'react';
-import { Lock, ArrowRight, Languages } from 'lucide-react';
+import React, { useEffect, useId, useState } from 'react';
+import { Lock, ArrowRight } from 'lucide-react';
 import { apiPost } from '../lib/api';
 import { useApp } from '../context/AppContext';
 import { useI18n } from '../i18n';
+import { LanguageSwitcher } from '../components/LanguageSwitcher';
 
 export function AuthPage() {
   const { session, refreshSession, pushToast } = useApp();
-  const { t, isZh, toggleLocale } = useI18n();
+  const { t } = useI18n();
   const initialized = Boolean(session?.initialized);
   const desktopMode = Boolean(session?.desktop_mode);
   const [password, setPassword] = useState('');
   const [submitting, setSubmitting] = useState(false);
   const [error, setError] = useState('');
   const passwordId = useId();
+
+  useEffect(() => {
+    document.title = initialized ? t('auth.pageTitle') : t('auth.setupPageTitle');
+  }, [initialized, t]);
 
   const handleSubmit = async (e: React.FormEvent) => {
     e.preventDefault();
@@ -42,15 +47,7 @@ export function AuthPage() {
               <h1 className="auth-title">{initialized ? t('auth.loginTitle') : t('auth.setupTitle')}</h1>
             </div>
           </div>
-          <button
-            type="button"
-            className="lang-toggle-btn"
-            aria-label={t('nav.langSwitchAria')}
-            onClick={toggleLocale}
-          >
-            <Languages size={14} aria-hidden="true" />
-            <span>{isZh ? 'EN' : '中文'}</span>
-          </button>
+          <LanguageSwitcher />
         </div>
 
         <p className="auth-copy">

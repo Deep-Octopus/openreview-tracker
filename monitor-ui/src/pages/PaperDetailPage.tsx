@@ -26,7 +26,7 @@ import {
   X,
 } from 'lucide-react';
 import { useApp } from '../context/AppContext';
-import { useI18n } from '../i18n';
+import { useI18n, type Locale } from '../i18n';
 import { apiGet, apiPost } from '../lib/api';
 import { Select } from '../components/Select';
 import {
@@ -66,7 +66,7 @@ import {
 
 type DetailTab = 'reviews' | 'decisions' | 'discussion' | 'overview' | 'other';
 
-function shortOptionDescription(raw: unknown, numeric: number | null | undefined, locale: 'zh-CN' | 'en'): string {
+function shortOptionDescription(raw: unknown, numeric: number | null | undefined, locale: Locale): string {
   const str = displayValue(raw, locale).trim();
   if (!str) return '';
   if (numeric === null || numeric === undefined) return str;
@@ -97,7 +97,7 @@ function ScoreCell({
   scaleMax?: number | null;
   tooltip?: string;
   trajectory?: ScoreTrajectoryEntry;
-  locale: 'zh-CN' | 'en';
+  locale: Locale;
   notProvidedText: string;
   trajectoryTitle?: string;
 }) {
@@ -143,7 +143,7 @@ export function PaperDetailPage() {
   const { pid } = useParams<{ pid: string }>();
   const navigate = useNavigate();
   const { state, now, patchMonitor, refreshState, pushToast } = useApp();
-  const { t, locale, isZh, resolvedTimezone } = useI18n();
+  const { t, locale, resolvedTimezone } = useI18n();
   const timeOpts = useMemo(() => ({ timeZone: resolvedTimezone, locale }), [resolvedTimezone, locale]);
 
   const [details, setDetails] = useState<PaperDetailsResponse | null>(null);
@@ -200,7 +200,7 @@ export function PaperDetailPage() {
         );
         setDetails(data);
         setError('');
-        document.title = `${data.paper.title || data.paper.id} · OpenReview Tracker`;
+        document.title = t('detail.pageTitle', { title: data.paper.title || data.paper.id });
 
         if (tabInitializedForRef.current !== pid) {
           tabInitializedForRef.current = pid;
@@ -311,7 +311,7 @@ export function PaperDetailPage() {
   const handleExportRebuttal = async (mode: 'copy' | 'download') => {
     if (!pid) return;
     setExportBusy(mode);
-    const langParam = isZh ? 'zh' : 'en';
+    const langParam = encodeURIComponent(locale);
     try {
       const data = await apiGet<RebuttalExportResponse>(
         `monitors/${encodeURIComponent(pid)}/export?format=markdown&lang=${langParam}`,
@@ -507,7 +507,7 @@ export function PaperDetailPage() {
               </span>
             )}
             {note.confidence_numeric != null && (
-              <span className="pill" title={`Confidence: ${displayValue(note.confidence, locale)}`}>
+              <span className="pill" title={t('detail.confidenceTitle', { value: displayValue(note.confidence, locale) })}>
                 {t('detail.colConfidence')} <strong>{note.confidence_numeric}</strong>
                 {note.confidence_scale_max != null && `/${note.confidence_scale_max}`}
               </span>
@@ -1088,7 +1088,7 @@ export function PaperDetailPage() {
                               notProvidedText={t('common.notProvided')}
                               tooltip={
                                 row.confidence != null
-                                  ? `Confidence: ${displayValue(row.confidence, locale)}`
+                                  ? t('detail.confidenceTitle', { value: displayValue(row.confidence, locale) })
                                   : t('common.notProvided')
                               }
                             />

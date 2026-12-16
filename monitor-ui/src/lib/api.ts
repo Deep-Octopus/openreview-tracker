@@ -1,4 +1,4 @@
-import { getTimeLocale } from './time';
+import { translate } from '../i18n/store';
 
 export interface ApiErrorMetadata {
   code?: string;
@@ -88,24 +88,21 @@ export function extractErrorMessage(status: number, body: Record<string, unknown
   if (typeof body.message === 'string' && body.message.trim()) {
     return body.message;
   }
-  const isEn = getTimeLocale() === 'en';
   switch (status) {
     case 401:
-      return isEn ? 'Session expired; please sign in again.' : '登录会话已失效，请重新登录。';
+      return translate('api.err401');
     case 403:
-      return isEn ? 'Request rejected or missing security header; please refresh.' : '请求被拒绝或缺少安全头，请刷新后重试。';
+      return translate('api.err403');
     case 409:
-      return isEn ? 'Conflict or action already in progress; please refresh.' : '状态冲突或正在执行中，请刷新后重试。';
+      return translate('api.err409');
     case 426:
-      return isEn
-        ? 'OpenReview client version outdated; upgrade openreview-py and retry.'
-        : 'OpenReview 客户端版本过旧，服务端拒绝请求，请升级 openreview-py 后重试。';
+      return translate('api.err426');
     case 428:
-      return isEn ? 'OpenReview account requires two-factor verification (2FA).' : 'OpenReview 账号需要完成双因素验证（MFA）。';
+      return translate('api.err428');
     case 429:
-      return isEn ? 'Rate limited by OpenReview; please wait and retry.' : '请求过于频繁或 OpenReview 暂时限流，请稍后再试。';
+      return translate('api.err429');
     default:
-      return isEn ? 'Request failed; please check your input or retry later.' : '请求处理失败，请检查输入或稍后重试。';
+      return translate('api.errDefault');
   }
 }
 
@@ -161,7 +158,7 @@ export function buildApiUrl(path: string, apiBase: string = import.meta.env.VITE
 }
 
 export interface RequestOptions {
-  method?: 'GET' | 'POST' | 'PUT' | 'DELETE';
+  method?: 'GET' | 'POST' | 'PUT' | 'PATCH' | 'DELETE';
   body?: unknown;
   signal?: AbortSignal;
   suppressUnauthorized?: boolean;
@@ -215,6 +212,9 @@ export const apiPost = <T>(path: string, body: unknown = {}, options?: Omit<Requ
 
 export const apiPut = <T>(path: string, body: unknown = {}, options?: Omit<RequestOptions, 'method' | 'body'>) =>
   apiRequest<T>(path, { method: 'PUT', body, ...options });
+
+export const apiPatch = <T>(path: string, body: unknown = {}, options?: Omit<RequestOptions, 'method' | 'body'>) =>
+  apiRequest<T>(path, { method: 'PATCH', body, ...options });
 
 export const apiDelete = <T>(path: string, options?: Omit<RequestOptions, 'method' | 'body'>) =>
   apiRequest<T>(path, { method: 'DELETE', ...options });

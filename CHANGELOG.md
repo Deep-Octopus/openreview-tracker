@@ -6,7 +6,7 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and
 
 ---
 
-## [v0.1.2] - Unreleased
+## [v0.1.2] - 2026-12-16
 
 ### Highlights / 核心更新
 - **Fixed Select dropdowns inside Modals / 修复弹窗内下拉框无法选择的问题**：Fixed a P0 issue where custom `<Select>` dropdowns inside native `<dialog>` modals (such as **Add Notification Channel → Channel Type** for Email SMTP, Telegram, Bark, etc.) were portaled to `document.body` outside the modal's inert boundary, preventing clicks. Listboxes now portal inside their enclosing `<dialog>` with full mouse, keyboard (`Arrow` / `Enter` / `Escape`), and viewport-flip support.

@@ -538,6 +538,129 @@ async fn kill_sidecar_async(app: &AppHandle, shared: &Arc<Mutex<DesktopState>>) 
     terminate_sidecar_sync(shared);
 }
 
+fn build_sidecar_command(
+    sidecar_exe: &PathBuf,
+    data_dir_str: &str,
+    token: &str,
+) -> tokio::process::Command {
+    let mut cmd = tokio::process::Command::new(sidecar_exe);
+    if let Some(parent_dir) = sidecar_exe.parent() {
+        cmd.current_dir(parent_dir);
+    }
+    cmd.args([
+        "--desktop-mode",
+        "--host",
+        "127.0.0.1",
+        "--port",
+        "0",
+        "--data-dir",
+        data_dir_str,
+    ])
+    .env("MONITOR_DESKTOP_MODE", "1")
+    .env("MONITOR_DESKTOP_TOKEN", token)
+    .env("MONITOR_PORT", "0")
+    .env("MONITOR_DATA_DIR", data_dir_str)
+    .stdout(Stdio::piped())
+    .stderr(Stdio::piped())
+    .kill_on_drop(true);
+
+    #[cfg(windows)]
+    {
+        const CREATE_NO_WINDOW: u32 = 0x0800_0000;
+        cmd.creation_flags(CREATE_NO_WINDOW);
+    }
+
+    cmd
+}
+
+async fn run_sidecar_lifecycle(
+    sidecar_exe: PathBuf,
+    data_dir_str: String,
+    ready_app: AppHandle,
+    ready_shared: Arc<Mutex<DesktopState>>,
+    ready_handles: TrayHandles,
+    ready_client: reqwest::Client,
+    ready_token: String,
+) {
+    let mut cmd = build_sidecar_command(&sidecar_exe, &data_dir_str, &ready_token);
+    let mut child = match cmd.spawn() {
+        Ok(child) => child,
+        Err(err) => {
+            eprintln!(
+                "[openreview-tracker] failed to spawn sidecar '{}': {}",
+                sidecar_exe.display(),
+                err
+            );
+            return;
+        }
+    };
+
+    if let Ok(mut guard) = ready_shared.lock() {
+        guard.sidecar_pid = child.id();
+    }
+    let stdout = child.stdout.take();
+    let stderr = child.stderr.take();
+
+    if let Some(stderr) = stderr {
+        tauri::async_runtime::spawn(async move {
+            let mut err_reader = BufReader::new(stderr).lines();
+            while let Ok(Some(line)) = err_reader.next_line().await {
+                if !line.trim().is_empty() {
+                    eprintln!("[openreview-tracker-sidecar] {}", line);
+                }
+            }
+        });
+    }
+
+    if let Some(handle) = ready_app.try_state::<SidecarHandle>() {
+        let mut guard = handle.0.lock().await;
+        *guard = Some(child);
+    }
+
+    let Some(stdout) = stdout else { return };
+    let mut reader = BufReader::new(stdout).lines();
+    let mut polling_started = false;
+
+    while let Ok(Some(line)) = reader.next_line().await {
+        let trimmed = line.trim();
+        if let Some(json_str) = trimmed.strip_prefix(READY_PREFIX) {
+            if let Ok(signal) = serde_json::from_str::<ReadySignal>(json_str) {
+                if let Ok(mut guard) = ready_shared.lock() {
+                    guard.base_url = Some(signal.url.clone());
+                    ready_handles.sync_from_state(&guard);
+                }
+                let base = signal.url.trim_end_matches('/');
+                let main_url_str = format!("{}/?desktop_token={}", base, ready_token);
+                if let (Some(window), Ok(url)) = (
+                    ready_app.get_webview_window(MAIN_LABEL),
+                    Url::parse(&main_url_str),
+                ) {
+                    let _ = window.navigate(url);
+                }
+
+                // Preload the hidden tray popover so the very first click opens instantaneously.
+                let tray_url_str = format!("{}/tray?desktop_token={}", base, ready_token);
+                if let (Some(popover), Ok(url)) = (
+                    ready_app.get_webview_window(POPOVER_LABEL),
+                    Url::parse(&tray_url_str),
+                ) {
+                    let _ = popover.navigate(url);
+                }
+
+                if !polling_started {
+                    polling_started = true;
+                    spawn_polling_loop(
+                        ready_app.clone(),
+                        ready_client.clone(),
+                        Arc::clone(&ready_shared),
+                        ready_handles.clone(),
+                    );
+                }
+            }
+        }
+    }
+}
+
 fn resolve_sidecar_executable(app: &AppHandle) -> Result<PathBuf, String> {
     let exe_name = if cfg!(windows) {
         "openreview-tracker-server.exe"
@@ -1040,13 +1163,24 @@ pub fn run() {
     let shared_exit = Arc::clone(&shared);
     let client_setup = http_client.clone();
 
-    let app = tauri::Builder::default()
+    let mut builder = tauri::Builder::default()
         .plugin(tauri_plugin_notification::init())
         .plugin(tauri_plugin_autostart::init(
             MacosLauncher::LaunchAgent,
             None,
-        ))
-        .plugin(tauri_plugin_updater::Builder::new().build())
+        ));
+
+    // Only register tauri-plugin-updater when a signing public key is compiled in;
+    // unsigned open-source builds fall back cleanly to GitHub Releases API checks.
+    if let Some(pubkey) = updater_pubkey() {
+        builder = builder.plugin(
+            tauri_plugin_updater::Builder::new()
+                .pubkey(pubkey)
+                .build(),
+        );
+    }
+
+    let app = builder
         .manage(http_client)
         .manage(SidecarHandle(AsyncMutex::new(None)))
         .manage(PendingUpdateState(AsyncMutex::new(None)))
@@ -1187,42 +1321,10 @@ pub fn run() {
             let _ = std::fs::create_dir_all(&data_dir);
             let data_dir_str = data_dir.to_string_lossy().to_string();
 
-            // Resolve and launch the zero-extraction --onedir Python sidecar executable.
+            // Resolve and launch the zero-extraction --onedir Python sidecar executable
+            // inside Tauri's Tokio async runtime (AppKit's setup callback has no Tokio reactor).
             let sidecar_exe = resolve_sidecar_executable(&app_handle)
                 .map_err(|e| std::io::Error::new(std::io::ErrorKind::NotFound, e))?;
-
-            let mut cmd = tokio::process::Command::new(&sidecar_exe);
-            if let Some(parent_dir) = sidecar_exe.parent() {
-                cmd.current_dir(parent_dir);
-            }
-            cmd.args([
-                "--desktop-mode",
-                "--host",
-                "127.0.0.1",
-                "--port",
-                "0",
-                "--data-dir",
-                &data_dir_str,
-            ])
-            .env("MONITOR_DESKTOP_MODE", "1")
-            .env("MONITOR_DESKTOP_TOKEN", &token)
-            .env("MONITOR_PORT", "0")
-            .env("MONITOR_DATA_DIR", &data_dir_str)
-            .stdout(Stdio::piped())
-            .stderr(Stdio::null())
-            .kill_on_drop(true);
-
-            #[cfg(windows)]
-            {
-                const CREATE_NO_WINDOW: u32 = 0x0800_0000;
-                cmd.creation_flags(CREATE_NO_WINDOW);
-            }
-
-            let mut child = cmd.spawn()?;
-            if let Ok(mut guard) = shared_setup.lock() {
-                guard.sidecar_pid = child.id();
-            }
-            let stdout = child.stdout.take();
 
             let ready_app = app_handle.clone();
             let ready_shared = Arc::clone(&shared_setup);
@@ -1230,53 +1332,15 @@ pub fn run() {
             let ready_client = client_setup.clone();
             let ready_token = token.clone();
 
-            tauri::async_runtime::spawn(async move {
-                if let Some(handle) = ready_app.try_state::<SidecarHandle>() {
-                    let mut guard = handle.0.lock().await;
-                    *guard = Some(child);
-                }
-
-                let Some(stdout) = stdout else { return };
-                let mut reader = BufReader::new(stdout).lines();
-                let mut polling_started = false;
-
-                while let Ok(Some(line)) = reader.next_line().await {
-                    let trimmed = line.trim();
-                    if let Some(json_str) = trimmed.strip_prefix(READY_PREFIX) {
-                        if let Ok(signal) = serde_json::from_str::<ReadySignal>(json_str) {
-                            if let Ok(mut guard) = ready_shared.lock() {
-                                guard.base_url = Some(signal.url.clone());
-                                ready_handles.sync_from_state(&guard);
-                            }
-                            let base = signal.url.trim_end_matches('/');
-                            let main_url_str = format!("{}/?desktop_token={}", base, ready_token);
-                            if let (Some(window), Ok(url)) =
-                                (ready_app.get_webview_window(MAIN_LABEL), Url::parse(&main_url_str))
-                            {
-                                let _ = window.navigate(url);
-                            }
-
-                            // Preload the hidden tray popover so the very first click opens instantaneously.
-                            let tray_url_str = format!("{}/tray?desktop_token={}", base, ready_token);
-                            if let (Some(popover), Ok(url)) =
-                                (ready_app.get_webview_window(POPOVER_LABEL), Url::parse(&tray_url_str))
-                            {
-                                let _ = popover.navigate(url);
-                            }
-
-                            if !polling_started {
-                                polling_started = true;
-                                spawn_polling_loop(
-                                    ready_app.clone(),
-                                    ready_client.clone(),
-                                    Arc::clone(&ready_shared),
-                                    ready_handles.clone(),
-                                );
-                            }
-                        }
-                    }
-                }
-            });
+            tauri::async_runtime::spawn(run_sidecar_lifecycle(
+                sidecar_exe,
+                data_dir_str,
+                ready_app,
+                ready_shared,
+                ready_handles,
+                ready_client,
+                ready_token,
+            ));
 
             Ok(())
         })
@@ -1411,5 +1475,75 @@ mod tests {
     fn truncates_unicode_safely() {
         assert_eq!(truncate_chars("审稿人更新了评分", 4), "审稿人更…");
         assert_eq!(truncate_chars("short", 10), "short");
+    }
+
+    #[test]
+    fn tauri_conf_has_valid_updater_plugin_config_and_macos_window_settings() {
+        let raw = include_str!("../tauri.conf.json");
+        let parsed: serde_json::Value =
+            serde_json::from_str(raw).expect("tauri.conf.json must be valid JSON");
+
+        // Regression test for v0.1.0 macOS/Windows launch panic:
+        // tauri-plugin-updater requires `plugins.updater` to deserialize into `Config`.
+        let updater_val = parsed
+            .get("plugins")
+            .and_then(|p| p.get("updater"))
+            .expect("tauri.conf.json must define plugins.updater");
+        let updater_cfg: tauri_plugin_updater::Config = serde_json::from_value(updater_val.clone())
+            .expect("plugins.updater must deserialize into tauri_plugin_updater::Config");
+        assert!(
+            !updater_cfg.endpoints.is_empty(),
+            "plugins.updater.endpoints should contain release manifest URL"
+        );
+        assert!(
+            updater_cfg
+                .endpoints
+                .iter()
+                .all(|url| url.scheme() == "https"),
+            "all updater endpoints must use https"
+        );
+
+        // Transparent tray popover on macOS requires macOSPrivateApi=true.
+        let app_cfg = parsed.get("app").expect("tauri.conf.json must define app");
+        let has_transparent = app_cfg
+            .get("windows")
+            .and_then(|w| w.as_array())
+            .map(|arr| {
+                arr.iter()
+                    .any(|win| win.get("transparent").and_then(|v| v.as_bool()) == Some(true))
+            })
+            .unwrap_or(false);
+        if has_transparent {
+            assert_eq!(
+                app_cfg.get("macOSPrivateApi").and_then(|v| v.as_bool()),
+                Some(true),
+                "transparent windows require app.macOSPrivateApi = true"
+            );
+        }
+    }
+
+    #[test]
+    fn embedded_tray_icon_decodes_cleanly() {
+        let img = load_tray_icon().expect("embedded tray icon PNG must decode");
+        assert!(img.width() > 0);
+        assert!(img.height() > 0);
+    }
+
+    #[test]
+    fn build_sidecar_command_is_safe_outside_tokio_runtime() {
+        // Regression test for v0.1.0 launch crash #2:
+        // Constructing the Command outside a Tokio runtime must succeed, while spawning
+        // happens inside `async fn run_sidecar_lifecycle` on Tauri's Tokio runtime.
+        let exe = PathBuf::from("/tmp/openreview-tracker-server");
+        let cmd = build_sidecar_command(&exe, "/tmp/orm-data", "secret-token");
+        let std_cmd = cmd.as_std();
+        assert_eq!(std_cmd.get_program(), exe.as_os_str());
+        let args: Vec<_> = std_cmd
+            .get_args()
+            .map(|a| a.to_string_lossy().into_owned())
+            .collect();
+        assert!(args.contains(&"--desktop-mode".to_string()));
+        assert!(args.contains(&"--data-dir".to_string()));
+        assert!(args.contains(&"/tmp/orm-data".to_string()));
     }
 }

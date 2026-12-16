@@ -262,5 +262,27 @@ class DesktopAuthTests(unittest.TestCase):
                 self.assertFalse(t2.json()["enabled"])
 
 
+class DesktopPackagingConfigTests(unittest.TestCase):
+    def test_tauri_conf_updater_and_macos_window_settings(self):
+        import json
+
+        root = Path(__file__).resolve().parent.parent
+        tauri_conf = json.loads((root / "desktop" / "src-tauri" / "tauri.conf.json").read_text(encoding="utf-8"))
+
+        # Regression guard: missing plugins.updater caused v0.1.0 to panic on launch.
+        updater = tauri_conf.get("plugins", {}).get("updater")
+        self.assertIsInstance(updater, dict)
+        self.assertIsInstance(updater.get("pubkey"), str)
+        endpoints = updater.get("endpoints")
+        self.assertIsInstance(endpoints, list)
+        self.assertTrue(endpoints)
+        for endpoint in endpoints:
+            self.assertTrue(str(endpoint).startswith("https://"))
+
+        windows = tauri_conf.get("app", {}).get("windows", [])
+        if any(w.get("transparent") is True for w in windows):
+            self.assertTrue(tauri_conf.get("app", {}).get("macOSPrivateApi"))
+
+
 if __name__ == "__main__":
     unittest.main()

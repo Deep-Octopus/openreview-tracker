@@ -132,9 +132,10 @@ jobs:
         shell: bash
         env:
           HAS_SIGNING_KEY: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY != '' && secrets.TAURI_UPDATER_PUBKEY != '' }}
+          TAURI_UPDATER_PUBKEY: ${{ secrets.TAURI_UPDATER_PUBKEY }}
         run: |
           if [[ "${HAS_SIGNING_KEY}" == "true" ]]; then
-            printf '{"bundle":{"createUpdaterArtifacts":true}}\n' > desktop/src-tauri/tauri.updater.conf.json
+            node -e 'const cfg = { bundle: { createUpdaterArtifacts: true }, plugins: { updater: { pubkey: (process.env.TAURI_UPDATER_PUBKEY || "").trim() } } }; console.log(JSON.stringify(cfg));' > desktop/src-tauri/tauri.updater.conf.json
             echo "extra_args=--config src-tauri/tauri.updater.conf.json" >> "$GITHUB_OUTPUT"
           else
             echo "extra_args=" >> "$GITHUB_OUTPUT"

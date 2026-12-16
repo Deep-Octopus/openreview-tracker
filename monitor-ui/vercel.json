@@ -6,11 +6,11 @@
   "rewrites": [
     {
       "source": "/api/:path*",
-      "destination": "https://your-tracker-backend.onrender.com/api/:path*"
+      "destination": "https://your-tracker-backend.up.railway.app/api/:path*"
     },
     {
       "source": "/health",
-      "destination": "https://your-tracker-backend.onrender.com/health"
+      "destination": "https://your-tracker-backend.up.railway.app/health"
     },
     {
       "source": "/((?!api/|assets/|health$).*)",

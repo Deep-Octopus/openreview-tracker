@@ -66,6 +66,14 @@ function AppRoutes() {
     return () => window.clearTimeout(timer);
   }, [isTrayRoute, session?.authenticated]);
 
+  // Scroll cleanly to top on primary route navigation (ignoring query-tab changes).
+  useEffect(() => {
+    if (isTrayRoute) return;
+    if (typeof window.scrollTo === 'function') {
+      window.scrollTo({ top: 0, behavior: 'auto' });
+    }
+  }, [isTrayRoute, location.pathname]);
+
   if (bootLoading) {
     if (isTrayRoute) {
       return (
@@ -98,17 +106,19 @@ function AppRoutes() {
   return (
     <AppShell>
       <Suspense fallback={<RouteLoadingFallback />}>
-        <Routes>
-          <Route path="/" element={<DashboardPage />} />
-          <Route path="/add" element={<AddPaperPage />} />
-          <Route path="/papers/:pid" element={<PaperDetailPage />} />
-          <Route path="/schedules" element={<SchedulesPage />} />
-          <Route path="/settings" element={<SettingsPage />} />
-          {/* Backward-compatible legacy bookmarks */}
-          <Route path="/notifications" element={<Navigate to="/settings?tab=notifications" replace />} />
-          <Route path="/accounts" element={<Navigate to="/settings?tab=accounts" replace />} />
-          <Route path="*" element={<Navigate to="/" replace />} />
-        </Routes>
+        <div key={location.pathname} className="page-transition">
+          <Routes>
+            <Route path="/" element={<DashboardPage />} />
+            <Route path="/add" element={<AddPaperPage />} />
+            <Route path="/papers/:pid" element={<PaperDetailPage />} />
+            <Route path="/schedules" element={<SchedulesPage />} />
+            <Route path="/settings" element={<SettingsPage />} />
+            {/* Backward-compatible legacy bookmarks */}
+            <Route path="/notifications" element={<Navigate to="/settings?tab=notifications" replace />} />
+            <Route path="/accounts" element={<Navigate to="/settings?tab=accounts" replace />} />
+            <Route path="*" element={<Navigate to="/" replace />} />
+          </Routes>
+        </div>
       </Suspense>
     </AppShell>
   );

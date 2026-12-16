@@ -10,7 +10,11 @@ export function ToastViewport() {
   return (
     <div className="toast-viewport" aria-live="polite" aria-atomic="false">
       {toasts.map((toast) => (
-        <div key={toast.id} className={`toast-item toast-item--${toast.tone}`} role="status">
+        <div
+          key={toast.id}
+          className={`toast-item toast-item--${toast.tone} ${toast.leaving ? 'is-leaving' : ''}`.trim()}
+          role="status"
+        >
           <span className="toast-icon" aria-hidden="true">
             {toast.tone === 'error' ? (
               <AlertCircle size={16} />

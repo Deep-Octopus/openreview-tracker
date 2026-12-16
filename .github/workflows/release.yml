@@ -7,7 +7,7 @@ on:
   workflow_dispatch:
     inputs:
       version:
-        description: "Release tag override when triggered manually (e.g. v0.1.0)"
+        description: "Release tag override when triggered manually (e.g. v0.2.0)"
         required: false
         default: ""
 
@@ -56,9 +56,82 @@ jobs:
         working-directory: monitor-ui
         run: npm run typecheck && npm test
 
+  prepare-release:
+    name: Prepare Draft Release & Changelog Notes
+    needs: [test]
+    runs-on: ubuntu-latest
+    outputs:
+      release_id: ${{ steps.create-release.outputs.id }}
+      tag: ${{ steps.meta.outputs.tag }}
+      version: ${{ steps.meta.outputs.version }}
+      release_name: ${{ steps.meta.outputs.release_name }}
+      prerelease: ${{ steps.meta.outputs.prerelease }}
+      should_publish: ${{ steps.meta.outputs.should_publish }}
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Resolve release tag and metadata
+        id: meta
+        shell: bash
+        env:
+          INPUT_VERSION: ${{ inputs.version }}
+        run: |
+          if [[ "${GITHUB_REF}" == refs/tags/* ]]; then
+            TAG="${GITHUB_REF_NAME}"
+            SHOULD_PUBLISH="true"
+          elif [[ -n "${INPUT_VERSION}" ]]; then
+            TAG="${INPUT_VERSION}"
+            SHOULD_PUBLISH="false"
+          else
+            VERSION="$(node -p "require('./desktop/src-tauri/tauri.conf.json').version")"
+            TAG="v${VERSION}"
+            SHOULD_PUBLISH="false"
+          fi
+
+          VERSION="${TAG#v}"
+          VERSION="${VERSION#V}"
+
+          if [[ "${TAG}" == *-* ]]; then
+            PRERELEASE="true"
+          else
+            PRERELEASE="false"
+          fi
+
+          echo "tag=${TAG}" >> "$GITHUB_OUTPUT"
+          echo "version=${VERSION}" >> "$GITHUB_OUTPUT"
+          echo "release_name=OpenReview Tracker ${TAG}" >> "$GITHUB_OUTPUT"
+          echo "prerelease=${PRERELEASE}" >> "$GITHUB_OUTPUT"
+          echo "should_publish=${SHOULD_PUBLISH}" >> "$GITHUB_OUTPUT"
+
+      - name: Extract structured release notes from CHANGELOG.md
+        shell: bash
+        env:
+          TAG: ${{ steps.meta.outputs.tag }}
+        run: |
+          python3 scripts/extract_release_notes.py \
+            --tag "${TAG}" \
+            --repo "${GITHUB_REPOSITORY}" \
+            --changelog CHANGELOG.md \
+            --mode github \
+            --output release-body.md
+
+      - name: Create or update draft GitHub Release with changelog & auto-generated notes
+        id: create-release
+        uses: softprops/action-gh-release@v2
+        with:
+          token: ${{ secrets.GITHUB_TOKEN }}
+          tag_name: ${{ steps.meta.outputs.tag }}
+          name: ${{ steps.meta.outputs.release_name }}
+          draft: true
+          prerelease: ${{ steps.meta.outputs.prerelease == 'true' }}
+          target_commitish: ${{ github.sha }}
+          generate_release_notes: true
+          body_path: release-body.md
+
   build-desktop:
     name: Build Desktop (${{ matrix.label }})
-    needs: [test]
+    needs: [prepare-release]
     strategy:
       fail-fast: false
       matrix:
@@ -67,13 +140,16 @@ jobs:
           - label: macOS Apple Silicon (arm64)
             os: macos-15
             target: aarch64-apple-darwin
+            updater_platform: darwin-aarch64
           # GitHub retired macos-13; macos-15-intel is the standard x86_64 Intel macOS runner.
           - label: macOS Intel (x86_64)
             os: macos-15-intel
             target: x86_64-apple-darwin
+            updater_platform: darwin-x86_64
           - label: Windows (x86_64)
             os: windows-latest
             target: x86_64-pc-windows-msvc
+            updater_platform: windows-x86_64
     runs-on: ${{ matrix.os }}
     steps:
       - name: Checkout repository
@@ -137,8 +213,10 @@ jobs:
           if [[ "${HAS_SIGNING_KEY}" == "true" ]]; then
             node -e 'const cfg = { bundle: { createUpdaterArtifacts: true }, plugins: { updater: { pubkey: (process.env.TAURI_UPDATER_PUBKEY || "").trim() } } }; console.log(JSON.stringify(cfg));' > desktop/src-tauri/tauri.updater.conf.json
             echo "extra_args=--config src-tauri/tauri.updater.conf.json" >> "$GITHUB_OUTPUT"
+            echo "has_signing_key=true" >> "$GITHUB_OUTPUT"
           else
             echo "extra_args=" >> "$GITHUB_OUTPUT"
+            echo "has_signing_key=false" >> "$GITHUB_OUTPUT"
           fi
 
       - name: Build Tauri desktop installers and upload to GitHub Release
@@ -153,32 +231,34 @@ jobs:
         with:
           projectPath: desktop
           args: --target ${{ matrix.target }} ${{ steps.updater-cfg.outputs.extra_args }}
-          includeUpdaterJson: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY != '' && secrets.TAURI_UPDATER_PUBKEY != '' }}
-          tagName: ${{ startsWith(github.ref, 'refs/tags/') && github.ref_name || (inputs.version != '' && inputs.version || 'v0.1.1') }}
-          releaseName: "OpenReview Tracker ${{ startsWith(github.ref, 'refs/tags/') && github.ref_name || (inputs.version != '' && inputs.version || 'v0.1.1') }}"
-          releaseDraft: ${{ github.event_name == 'workflow_dispatch' }}
-          prerelease: ${{ contains(github.ref_name, '-') }}
-          releaseBody: |
-            ## Desktop Installers (Menu Bar / System Tray — No Docker Required)
+          # Never let parallel matrix jobs race on latest.json; publish-release merges all 3 platforms atomically.
+          includeUpdaterJson: false
+          releaseId: ${{ needs.prepare-release.outputs.release_id }}
+          tagName: ${{ needs.prepare-release.outputs.tag }}
+          releaseDraft: true
 
-            Download the installer matching your platform from **Assets** below:
+      - name: Collect signed updater bundle and signature for unified latest.json
+        if: steps.updater-cfg.outputs.has_signing_key == 'true'
+        shell: bash
+        run: |
+          if [[ "${RUNNER_OS}" == "Windows" ]]; then
+            PY_BIN="backend/.venv/Scripts/python.exe"
+          else
+            PY_BIN="backend/.venv/bin/python"
+          fi
+          "$PY_BIN" scripts/build_updater_manifest.py collect \
+            --bundle-dir "desktop/src-tauri/target/${{ matrix.target }}/release/bundle" \
+            --platform "${{ matrix.updater_platform }}" \
+            --version "${{ needs.prepare-release.outputs.version }}" \
+            --out-dir "updater-stage/${{ matrix.updater_platform }}"
 
-            - **macOS (Apple Silicon / M1–M4)**: `*_aarch64.dmg`
-            - **macOS (Intel)**: `*_x64.dmg`
-            - **Windows (64-bit)**: `*-setup.exe` (NSIS) or `*.msi`
-
-            > **macOS first launch (unsigned open-source build)**:
-            > After dragging **OpenReview Tracker.app** into `/Applications`, if macOS Gatekeeper reports the app is damaged or from an unidentified developer, run once in Terminal:
-            > ```bash
-            > xattr -cr "/Applications/OpenReview Tracker.app"
-            > ```
-            > Then open the app normally. Closing the window hides it cleanly to the top Menu Bar with native OS notifications.
-
-            ## Docker Multi-Arch Image (`linux/amd64`, `linux/arm64`)
-
-            ```bash
-            docker pull ghcr.io/${{ github.repository }}:latest
-            ```
+      - name: Upload platform updater artifact for final manifest merge
+        if: steps.updater-cfg.outputs.has_signing_key == 'true'
+        uses: actions/upload-artifact@v4
+        with:
+          name: updater-${{ matrix.updater_platform }}
+          path: updater-stage/${{ matrix.updater_platform }}
+          if-no-files-found: error
 
   publish-docker:
     name: Build & Push Multi-Arch Docker Image (GHCR)
@@ -226,3 +306,74 @@ jobs:
           labels: ${{ steps.meta.outputs.labels }}
           cache-from: type=gha
           cache-to: type=gha,mode=max
+
+  publish-release:
+    name: Assemble Updater Manifest & Publish GitHub Release
+    needs: [prepare-release, build-desktop, publish-docker]
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Check signing secret availability
+        id: signing
+        shell: bash
+        env:
+          HAS_SIGNING_KEY: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY != '' && secrets.TAURI_UPDATER_PUBKEY != '' }}
+        run: |
+          echo "enabled=${HAS_SIGNING_KEY}" >> "$GITHUB_OUTPUT"
+
+      - name: Download per-platform signed updater artifacts
+        if: steps.signing.outputs.enabled == 'true'
+        uses: actions/download-artifact@v4
+        with:
+          pattern: updater-*
+          path: updater-artifacts
+          merge-multiple: false
+
+      - name: Build unified multi-platform latest.json and upload updater assets
+        if: steps.signing.outputs.enabled == 'true'
+        shell: bash
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          TAG: ${{ needs.prepare-release.outputs.tag }}
+          VERSION: ${{ needs.prepare-release.outputs.version }}
+        run: |
+          python3 scripts/extract_release_notes.py \
+            --tag "${TAG}" \
+            --changelog CHANGELOG.md \
+            --mode updater \
+            --output updater-notes.txt
+
+          python3 scripts/build_updater_manifest.py merge \
+            --input-dir updater-artifacts \
+            --version "${VERSION}" \
+            --tag "${TAG}" \
+            --repo "${GITHUB_REPOSITORY}" \
+            --notes-file updater-notes.txt \
+            --require-platforms "darwin-aarch64,darwin-x86_64,windows-x86_64" \
+            --output latest.json
+
+          mkdir -p updater-upload
+          find updater-artifacts -type f \( -name '*.app.tar.gz' -o -name '*-setup.exe' -o -name '*.msi' -o -name '*.sig' \) -exec cp {} updater-upload/ \;
+          cp latest.json updater-upload/latest.json
+
+          gh release upload "${TAG}" updater-upload/* \
+            --repo "${GITHUB_REPOSITORY}" \
+            --clobber
+
+      - name: Publish draft release as Latest
+        if: needs.prepare-release.outputs.should_publish == 'true'
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          RELEASE_ID: ${{ needs.prepare-release.outputs.release_id }}
+          IS_PRERELEASE: ${{ needs.prepare-release.outputs.prerelease }}
+        run: |
+          MAKE_LATEST="true"
+          if [[ "${IS_PRERELEASE}" == "true" ]]; then
+            MAKE_LATEST="false"
+          fi
+          gh api --method PATCH \
+            "repos/${GITHUB_REPOSITORY}/releases/${RELEASE_ID}" \
+            -F draft=false \
+            -f make_latest="${MAKE_LATEST}"

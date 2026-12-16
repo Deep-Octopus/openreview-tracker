@@ -1,4 +1,8 @@
 fn main() {
+    println!("cargo:rerun-if-env-changed=TAURI_UPDATER_PUBKEY");
+    println!("cargo:rerun-if-env-changed=OPENREVIEW_TRACKER_GITHUB_REPO");
+    println!("cargo:rerun-if-env-changed=GITHUB_REPOSITORY");
+
     let attributes = tauri_build::Attributes::new().app_manifest(
         tauri_build::AppManifest::new().commands(&[
             "open_main_window",

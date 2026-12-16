@@ -19,6 +19,7 @@ import { useApp } from '../context/AppContext';
 import { useI18n } from '../i18n';
 import { apiPost } from '../lib/api';
 import {
+  hideTrayPopover,
   isTauriRuntime,
   openMainWindow,
   quitDesktopApp,
@@ -56,22 +57,29 @@ export function TrayPopoverPage() {
     };
   }, []);
 
-  // Immediately refresh live state whenever Tauri reveals the popover.
+  // Immediately refresh live state whenever Tauri reveals the popover, and close on Escape.
   useEffect(() => {
     const onOpen = () => {
       void refreshState({ silent: true });
-      setCachedUpdate(readCachedUpdateResult());
+      setCachedUpdate(readCachedUpdateResult(state?.app_version));
     };
     const onStorage = () => {
-      setCachedUpdate(readCachedUpdateResult());
+      setCachedUpdate(readCachedUpdateResult(state?.app_version));
+    };
+    const onKeyDown = (ev: KeyboardEvent) => {
+      if (ev.key === 'Escape') {
+        void hideTrayPopover();
+      }
     };
     window.addEventListener('orm-tray-open', onOpen);
     window.addEventListener('storage', onStorage);
+    window.addEventListener('keydown', onKeyDown);
     return () => {
       window.removeEventListener('orm-tray-open', onOpen);
       window.removeEventListener('storage', onStorage);
+      window.removeEventListener('keydown', onKeyDown);
     };
-  }, [refreshState]);
+  }, [refreshState, state?.app_version]);
 
   const activeMonitors = useMemo(
     () => (state?.monitors ?? []).filter((m) => m.status !== 'archived'),
@@ -134,7 +142,7 @@ export function TrayPopoverPage() {
   const activeCount = activeMonitors.length;
   const enabled = Boolean(state?.enabled);
   const running = Boolean(state?.running);
-  const appVersion = state?.app_version || '0.1.1';
+  const appVersion = state?.app_version || '0.1.2';
   const hasUpdate =
     Boolean(cachedUpdate?.update_available) &&
     Boolean(cachedUpdate?.latest_version) &&

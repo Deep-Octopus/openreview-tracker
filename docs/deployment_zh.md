@@ -2,7 +2,7 @@
 
 [返回 README](../README_zh.md) · [English Guide](deployment.md)
 
-本指南面向 **OpenReview Tracker** 的云端自助部署与进阶配置，涵盖 Render / Railway / Fly.io / Zeabur / Coolify 一键托管、Vercel 静态前端代理、Docker Compose / GHCR、HTTPS 反向代理、9 种通知渠道参数、2FA/TOTP 与多账号故障切换最佳实践、源码构建及备份与安全架构。
+本指南面向 **OpenReview Tracker** 的云端自助部署与进阶配置，涵盖 Railway / Fly.io / Zeabur / Coolify 一键托管、Vercel 静态前端代理、Docker Compose / GHCR、HTTPS 反向代理、9 种通知渠道参数、2FA/TOTP 与多账号故障切换最佳实践、源码构建及备份与安全架构。
 
 ---
 
@@ -12,27 +12,20 @@ OpenReview Tracker 使用单个轻量容器同时提供 Web 控制台与 24/7 �
 
 > **云平台部署通用要点**：请保持**单实例运行**（`numInstances = 1`），并务必挂载持久化数据卷到 **`/data`**，确保管理员密码、OpenReview 加密会话与 SQLite 评分历史在重新部署后完整保留。
 
-### Render（[`render.yaml`](../render.yaml)）
-
-仓库已内置开箱即用的 Render Blueprint 配置 [`render.yaml`](../render.yaml)，包含 Docker 构建、`/health` 健康检查、`COOKIE_SECURE=true`、`FORWARDED_ALLOW_IPS=*` 与挂载在 `/data` 的 1 GB Persistent Disk。
-
-1. 点击 [README_zh.md](../README_zh.md) 中的 **Deploy to Render** 按钮（或在 Render 控制台以 Blueprint 导入 `https://github.com/yudaleng/openreview-tracker`）。
-2. 选择 `starter` 及以上套餐（Render 的 Persistent Disk 需要付费套餐，免费套餐不支持持久化磁盘且空闲时会休眠）。
-3. 部署就绪后访问分配的 `*.onrender.com` 地址并设置管理员密码即可使用。
-
 ### Railway（[`railway.json`](../railway.json)）
 
 [`railway.json`](../railway.json) 已配置为 Dockerfile 构建并启用 `GET /health` 健康检查。
 
 1. 点击 [README_zh.md](../README_zh.md) 中的 **Deploy on Railway** 按钮（或在 Railway 中直接导入 `yudaleng/openreview-tracker`）。
-2. 在服务设置中新增 **Volume** 并挂载到 **`/data`**。
+2. 在服务设置中新增持久化 **Volume** 并挂载到 **`/data`**，确保管理员密码、OpenReview 加密会话与 SQLite 评分历史在重新部署后完整保留。
 3. 在 **Variables** 中配置推荐环境变量：
    - `MONITOR_DATA_DIR=/data`
    - `STATE_DB=/data/monitor.sqlite3`
    - `COOKIE_SECURE=true`
    - `FORWARDED_ALLOW_IPS=*`
    - `TZ=Asia/Shanghai`
-4. 在 **Settings -> Networking** 生成公网域名；Railway 会自动注入 `PORT` 环境变量。
+4. **生成公网访问域名（最常见踩坑点）**：Railway 默认**不会**自动分配公网地址。部署完成后，请务必进入 Railway 服务 → **Settings** → **Networking** → **Public Networking**，点击 **Generate Domain**（目标端口留空以自动匹配 Railway 注入的 `$PORT`，或填写 `8000` 匹配 [`Dockerfile`](../Dockerfile) 默认的 `${PORT:-8000}`）。
+5. 立即打开生成的 `*.up.railway.app` 地址，在首次访问页面设置 **Web 控制台管理员密码**（密码经 PBKDF2 + Fernet 加密写入 `/data/settings.enc`，无需也切勿以明文写入环境变量）。
 
 ### Fly.io（[`fly.toml`](../fly.toml)）
 
@@ -57,11 +50,11 @@ fly deploy
 
 ### Vercel 前端托管与 API 反向代理（[`monitor-ui/vercel.json`](../monitor-ui/vercel.json)）
 
-> **诚实说明**：Vercel 属于无状态 Serverless / Edge 平台，**不支持常驻后台轮询进程，也不提供本地 SQLite 持久化磁盘**。因此后台监控引擎仍需运行在 Render、Railway、Fly.io、Zeabur 或自有 VPS 容器中。
+> **诚实说明**：Vercel 属于无状态 Serverless / Edge 平台，**不支持常驻后台轮询进程，也不提供本地 SQLite 持久化磁盘**。因此后台监控引擎仍需运行在 Railway、Fly.io、Zeabur 或自有 VPS 容器中。
 
 若你希望利用 **Vercel 全球 CDN** 托管前端控制台并无缝代理到后端容器：
 
-1. 先按上方步骤部署后端容器（Render / Railway / Fly.io / VPS），获取后端 HTTPS 地址（如 `https://your-tracker-backend.onrender.com`）。
+1. 先按上方步骤部署后端容器（Railway / Fly.io / Zeabur / VPS），获取后端 HTTPS 地址（如 `https://your-tracker-backend.up.railway.app`）。
 2. Fork 本仓库，修改 [`monitor-ui/vercel.json`](../monitor-ui/vercel.json) 中 `/api/:path*` 与 `/health` 的 `destination` 域名为你的实际后端地址。
 3. 在 Vercel 导入你的仓库，将 **Root Directory** 设为 **`monitor-ui`**。Vercel 会自动执行 `npm run typecheck && npx vite build --outDir dist` 发布静态前端，并将 `/api/*` 与 `/health` **同源透明代理**到后端容器——因此 `HttpOnly` + `SameSite=Strict` 会话 Cookie 与 `X-Monitor-Request: 1` CSRF 校验无需任何跨域妥协即可完整生效。
 4. *（可选进阶参数）* 若前端部署在自定义子路径或网关后，可配置构建环境变量 `VITE_API_BASE`（默认留空，走同源 `/api/...`）。
@@ -95,7 +88,7 @@ Docker Compose 所有参数均内置安全默认值，**无需预先创建 `.env
 |---|---|---|
 | `BIND_ADDRESS` | `127.0.0.1` | 宿主机监听地址。首次完成管理员密码初始化前建议保持 `127.0.0.1`，通过反代 HTTPS 或 SSH 隧道访问。 |
 | `WEB_PORT` | `8766` | 宿主机映射端口（对应容器内 `8000`）。 |
-| `PORT` | `8000` | 容器内监听端口（Render、Railway、Zeabur 等 PaaS 平台会自动注入该变量）。 |
+| `PORT` | `8000` | 容器内监听端口（Railway、Zeabur 等 PaaS 平台会自动注入该变量）。 |
 | `TZ` | `Asia/Shanghai` | 容器日志与默认显示时区。会议源时区（`AoE`、`UTC±HH:MM`、IANA）始终独立保留。 |
 | `COOKIE_SECURE` | `auto` | 会话 Cookie 的 `Secure` 标志（`auto` \| `true` \| `false`）；`auto` 在 HTTPS 或存在 `X-Forwarded-Proto: https` 时自动开启。 |
 | `FORWARDED_ALLOW_IPS` | `127.0.0.1` | Uvicorn `--proxy-headers` 信任的反代 IP/网段（如 `127.0.0.1`、`172.16.0.0/12`，托管 PaaS 平台反代后可设为 `*`）。 |

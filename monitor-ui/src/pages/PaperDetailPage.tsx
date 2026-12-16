@@ -1160,7 +1160,11 @@ export function PaperDetailPage() {
                 onClick={() => setScoreHistoryOpen((v) => !v)}
               >
                 <span className="score-history-toggle-left">
-                  {scoreHistoryOpen ? <ChevronDown size={14} /> : <ChevronRight size={14} />}
+                  <ChevronRight
+                    size={14}
+                    className={`collapse-chevron ${scoreHistoryOpen ? 'is-open' : ''}`}
+                    aria-hidden="true"
+                  />
                   <History size={14} aria-hidden="true" />
                   <strong>{t('detail.scoreHistoryTitle')}</strong>
                   <span className="muted-meta tabular-nums">
@@ -1172,7 +1176,7 @@ export function PaperDetailPage() {
               </button>
 
               {scoreHistoryOpen && (
-                <ol className="score-history-timeline">
+                <ol className="score-history-timeline collapse-panel-enter">
                   {scoreHistory.map((item) => {
                     const isUpdated = item.change_type === 'updated';
                     const isUp = (item.delta ?? 0) > 0;
@@ -1350,9 +1354,10 @@ export function PaperDetailPage() {
         </div>
 
         <div
+          key={activeTab}
           role="tabpanel"
           aria-labelledby={`detail-tab-${activeTab}`}
-          className="detail-tabpanel"
+          className="detail-tabpanel tab-panel-transition"
         >
           {activeTab === 'reviews' && (
             <div className="threads-stack">

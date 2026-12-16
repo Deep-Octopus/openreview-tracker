@@ -25,7 +25,6 @@
 /.github/ @yudaleng
 /Dockerfile @yudaleng
 /compose.yaml @yudaleng
-/render.yaml @yudaleng
 /railway.json @yudaleng
 /fly.toml @yudaleng
 /monitor-ui/vercel.json @yudaleng

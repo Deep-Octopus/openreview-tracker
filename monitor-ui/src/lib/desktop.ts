@@ -80,6 +80,15 @@ export async function setDesktopAutostart(enabled: boolean): Promise<boolean> {
   return Boolean(res?.enabled);
 }
 
+export async function setDesktopLanguage(lang: string): Promise<void> {
+  if (!isTauriRuntime()) return;
+  try {
+    await invokeDesktop<void>('set_app_language', { lang });
+  } catch {
+    // Ignore when older desktop host lacks set_app_language
+  }
+}
+
 export async function openExternalUrl(url: string): Promise<void> {
   if (isTauriRuntime()) {
     await invokeDesktop<void>('open_external_url', { url });

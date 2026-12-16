@@ -1,10 +1,11 @@
-"""Feishu schema 2.0 cards built from immutable before/after snapshots."""
+"""Feishu schema 2.0 cards built from immutable before/after snapshots (6 locales)."""
 import html
 import json
 import re
 from urllib.parse import quote
 
-from .paper_details import extract_score, note_kind, content_value, score_scale, summarize_snapshot_scores, TYPE_LABELS
+from .i18n import all_localized_values, normalize_locale, notification_copy
+from .paper_details import extract_score, note_kind, content_value, score_scale, summarize_snapshot_scores
 from .paper_probe import metadata_from_note
 from .score_parser import analyze_notes_scores, normalize_field_key
 
@@ -28,35 +29,39 @@ def card(title, color, elements):
             "body": {"elements": elements}}
 
 
-def button(url, label="查看论文与讨论"):
-    return {"tag": "button", "type": "primary", "text": {"tag": "plain_text", "content": label},
+def button(url, label=None, *, lang=None):
+    t = notification_copy(lang)
+    btn_label = label if label is not None else t["btn_view_paper"]
+    return {"tag": "button", "type": "primary", "text": {"tag": "plain_text", "content": btn_label},
             "behaviors": [{"type": "open_url", "default_url": url, "pc_url": url, "ios_url": url, "android_url": url}]}
 
 
-def average_text(summary):
+def average_text(summary, *, lang=None):
+    t = notification_copy(lang)
     lines = []
     for g in summary.get("groups", [])[:8]:
         lines.append(
             f"{markdown(g['label'], 40)} **{g['average']:.2f}**"
             + (f" / {g['scale']:g}" if g.get("scale") is not None else "")
-            + f"（{g['count']}人）"
+            + t["count_reviewers"].format(count=g["count"])
         )
     subscores = summary.get("subscore_averages") or []
     for g in subscores[:6]:
         lines.append(
             f"{markdown(g['label'], 40)} **{g['average']:.2f}**"
             + (f" / {g['scale']:g}" if g.get("scale") is not None else "")
-            + f"（{g['count']}人）"
+            + t["count_reviewers"].format(count=g["count"])
         )
     if not lines:
-        return "尚无数值评分"
+        return t["no_numeric_score"]
     return "\n".join(lines)
 
 
-def average_columns(before, after):
+def average_columns(before, after, *, lang=None):
+    t = notification_copy(lang)
     return {"tag": "column_set", "columns": [
-        {"tag": "column", "width": "weighted", "weight": 1, "elements": [md("**原正式评审均分**\n" + average_text(before))]},
-        {"tag": "column", "width": "weighted", "weight": 1, "elements": [md("**最新正式评审均分**\n" + average_text(after))]},
+        {"tag": "column", "width": "weighted", "weight": 1, "elements": [md(f"**{t['prev_avg_heading']}**\n" + average_text(before, lang=lang))]},
+        {"tag": "column", "width": "weighted", "weight": 1, "elements": [md(f"**{t['curr_avg_heading']}**\n" + average_text(after, lang=lang))]},
     ]}
 
 
@@ -65,9 +70,9 @@ def reviewer_name(note, fallback):
     return " · ".join(str(s).split("/")[-1].replace("_", " ") for s in signatures) or fallback
 
 
-def score_text(score):
+def score_text(score, *, lang=None):
     if not score:
-        return "未提供"
+        return notification_copy(lang)["not_provided"]
     return str(score["numeric"]) if score["numeric"] is not None else str(score["raw"])
 
 
@@ -119,7 +124,8 @@ def _comparable_score(item):
     )
 
 
-def score_change_blocks(before, after, *, schemas=None, venue_prefs=None):
+def score_change_blocks(before, after, *, schemas=None, venue_prefs=None, lang=None):
+    t = notification_copy(lang)
     blocks = []
     old_parsed, new_parsed = _parse_review_pair(before, after, schemas=schemas, venue_prefs=venue_prefs)
     for nid in sorted(set(before) | set(after)):
@@ -151,46 +157,56 @@ def score_change_blocks(before, after, *, schemas=None, venue_prefs=None):
         heading = markdown(reviewer, 70) + (" · AI Review" if is_ai else "")
         lines = []
         if old is None:
-            heading = "新增评审 · " + heading
+            heading = t["new_review_prefix"] + heading
             if new_score:
-                lines.append("新增评分 **" + markdown(score_text(new_score), 90) + "**")
+                lines.append(f"{t['new_score_label']} **" + markdown(score_text(new_score, lang=lang), 90) + "**")
         elif new is None:
-            heading = "评审不再可见 · " + heading
+            heading = t["removed_review_prefix"] + heading
             if old_score:
-                lines.append("上次评分 **" + markdown(score_text(old_score), 90) + "** → 当前不可见")
+                lines.append(t["prev_score_removed"].format(score=markdown(score_text(old_score, lang=lang), 90)))
         elif primary_changed:
-            change = "**" + markdown(score_text(old_score), 90) + " → " + markdown(score_text(new_score), 90) + "**"
+            change = (
+                "**"
+                + markdown(score_text(old_score, lang=lang), 90)
+                + " → "
+                + markdown(score_text(new_score, lang=lang), 90)
+                + "**"
+            )
             change += _delta_suffix(old_score, new_score)
             lines.append(change)
 
         if primary_changed:
             if old_score:
-                lines.append("原始分值：" + markdown(old_score["raw"], 90))
+                lines.append(t["raw_score_old"] + markdown(old_score["raw"], 90))
             if new_score:
-                lines.append("最新分值：" + markdown(new_score["raw"], 90))
+                lines.append(t["raw_score_new"] + markdown(new_score["raw"], 90))
 
         for od, nd in changed_dims:
             label = markdown((nd or od)["label"], 40)
             if old is None and nd:
-                lines.append(f"{label}：**{markdown(score_text(nd), 60)}**")
+                lines.append(f"{label}：**{markdown(score_text(nd, lang=lang), 60)}**")
             elif new is None and od:
-                lines.append(f"{label}：**{markdown(score_text(od), 60)}** → 当前不可见")
+                lines.append(t["dim_removed"].format(label=label, score=markdown(score_text(od, lang=lang), 60)))
             else:
                 delta = _delta_suffix(od, nd)
-                lines.append(f"{label}：**{markdown(score_text(od), 60)} → {markdown(score_text(nd), 60)}**{delta}")
+                lines.append(
+                    f"{label}：**{markdown(score_text(od, lang=lang), 60)} → {markdown(score_text(nd, lang=lang), 60)}**{delta}"
+                )
 
         blocks.append(md("**" + heading + "**\n" + "\n".join(lines)))
     return blocks
 
 
-def content_change_blocks(pid, before, after, *, schemas=None, venue_prefs=None):
+def content_change_blocks(pid, before, after, *, schemas=None, venue_prefs=None, lang=None):
+    t = notification_copy(lang)
+    type_labels = t["type_labels"]
     blocks = []
     old_parsed, new_parsed = _parse_review_pair(before, after, schemas=schemas, venue_prefs=venue_prefs)
     changed = [(nid, before.get(nid), after[nid]) for nid in sorted(after) if before.get(nid) != after[nid]]
     for nid, old, note in changed:
-        kind = "论文信息" if nid == pid else TYPE_LABELS[note_kind(note)]
+        kind = t["paper_info"] if nid == pid else type_labels.get(note_kind(note), type_labels["other"])
         who = reviewer_name(note, "")
-        heading = ("新增" if old is None else "修改") + kind + (" · " + who if who else "")
+        heading = (t["action_added"] if old is None else t["action_modified"]) + kind + (" · " + who if who else "")
         fields, old_fields = note.get("content") or {}, (old or {}).get("content") or {}
         structured = any(note_kind(n) in {"review", "ai_review"} for n in (old, note) if n)
         skipped = set()
@@ -217,38 +233,63 @@ def content_change_blocks(pid, before, after, *, schemas=None, venue_prefs=None)
                 break
         removed = sorted(set(old_fields) - set(fields))
         if removed:
-            lines.append("移除字段：" + markdown(", ".join(removed), 100))
+            lines.append(t["removed_fields"] + markdown(", ".join(removed), 100))
         if lines:
             blocks.append(md("**" + markdown(heading, 100) + "**\n" + "\n".join(lines)))
         elif not skipped and old != note:
-            blocks.append(md("**" + markdown(heading, 100) + "**\n记录或修改时间有更新。"))
+            blocks.append(md("**" + markdown(heading, 100) + f"**\n{t['metadata_updated']}"))
     for nid in sorted(set(before) - set(after)):
-        blocks.append(md("**记录不再可见**\n" + markdown(nid, 80) + " · 可能是删除或访问权限变化。"))
+        blocks.append(
+            md(
+                f"**{t['record_removed_title']}**\n"
+                + t["record_removed_body"].format(nid=markdown(nid, 80))
+            )
+        )
     # Review text can be long; score changes are never omitted by this cap.
     if len(blocks) > 6:
         remaining = len(blocks) - 6
-        blocks = blocks[:6] + [md(f"另有 **{remaining}** 条内容更新，请打开论文查看。")]
+        blocks = blocks[:6] + [md(t["more_updates"].format(remaining=remaining))]
     return blocks
 
 
-def update_cards(pid, before, after, *, schemas=None, venue_prefs=None):
+def update_cards(pid, before, after, *, schemas=None, venue_prefs=None, lang=None):
+    norm_lang = normalize_locale(lang)
+    t = notification_copy(norm_lang)
     meta = metadata_from_note(after.get(pid) or before.get(pid) or {"id": pid})
     url = "https://openreview.net/forum?id=" + quote(pid, safe="")
     old_summary = summarize_snapshot_scores(before, schemas=schemas, venue_prefs=venue_prefs, pid=pid)
     new_summary = summarize_snapshot_scores(after, schemas=schemas, venue_prefs=venue_prefs, pid=pid)
-    score_blocks = score_change_blocks(before, after, schemas=schemas, venue_prefs=venue_prefs)
-    title = "OpenReview Tracker · 评审评分更新" if score_blocks else "OpenReview Tracker · 论文动态"
-    color = "orange" if score_blocks else "blue"
+    score_blocks = score_change_blocks(before, after, schemas=schemas, venue_prefs=venue_prefs, lang=norm_lang)
+    has_decision_change = any(
+        before.get(nid) != note and note_kind(note) == "decision"
+        for nid, note in after.items()
+    )
+    if score_blocks:
+        title = t["title_score_update"]
+        color = "orange"
+    elif has_decision_change:
+        title = t["title_decision_update"]
+        color = "green"
+    else:
+        title = t["title_paper_update"]
+        color = "blue"
     common = [md("**" + markdown(meta["title"] or pid, 260) + "**\n" + markdown(meta["venue"], 100)),
               {"tag": "hr"}]
     if old_summary["review_count"] or new_summary["review_count"]:
-        common += [average_columns(old_summary, new_summary),
-                   md(f"已提供数值评分：{old_summary['scored_count']}/{old_summary['review_count']} → "
-                      f"{new_summary['scored_count']}/{new_summary['review_count']} 位正式审稿人"), {"tag": "hr"}]
-    changes = score_blocks + content_change_blocks(pid, before, after, schemas=schemas, venue_prefs=venue_prefs)
+        common += [
+            average_columns(old_summary, new_summary, lang=norm_lang),
+            md(t["scored_progress"].format(
+                old_scored=old_summary["scored_count"],
+                old_total=old_summary["review_count"],
+                new_scored=new_summary["scored_count"],
+                new_total=new_summary["review_count"],
+            )),
+            {"tag": "hr"},
+        ]
+    changes = score_blocks + content_change_blocks(pid, before, after, schemas=schemas, venue_prefs=venue_prefs, lang=norm_lang)
     if not changes:
-        changes = [md("可见记录有更新，请打开原文查看。")]
-    footer = [{"tag": "hr"}, button(url), md("OpenReview Tracker · 基于当前账号可见内容的快照比较")]
+        changes = [md(t["generic_update"])]
+    footer = [{"tag": "hr"}, button(url, lang=norm_lang), md(t["footer_snapshot"])]
     pages, current = [], []
     for block in changes:
         candidate = card(title, color, common + current + [block] + footer)
@@ -260,46 +301,67 @@ def update_cards(pid, before, after, *, schemas=None, venue_prefs=None):
         pages.append(card(title, color, common + current + footer))
     if len(pages) > 1:
         for i, page in enumerate(pages, 1):
-            page["header"]["title"]["content"] += f"（{i}/{len(pages)}）"
+            page["header"]["title"]["content"] += f" ({i}/{len(pages)})" if norm_lang not in {"zh-CN", "zh-TW", "ja"} else f"（{i}/{len(pages)}）"
     return pages
 
 
-def notice_card(text):
-    alert = "检查异常" in text
-    ready = "监控已就绪" in text
-    title = "OpenReview Tracker · " + ("检查异常" if alert else "监控已就绪" if ready else "通知")
+def _text_has_any_marker(text: str, markers: tuple[str, ...]) -> bool:
+    for m in markers:
+        tail = m.split("·")[-1].strip() if "·" in m else m
+        if m in text or (tail and tail in text):
+            return True
+    return False
+
+
+def notice_card(text, *, lang=None):
+    norm_lang = normalize_locale(lang)
+    t = notification_copy(norm_lang)
+    alert = _text_has_any_marker(text, all_localized_values("title_check_error"))
+    ready = _text_has_any_marker(text, all_localized_values("title_baseline"))
+    title = t["title_check_error"] if alert else (t["title_baseline"] if ready else t["title_notice"])
     urls = re.findall(r"https://openreview\.net/(?:forum\?id=|pdf\?id=)[A-Za-z0-9_-]+", text)
     body = re.sub(r"https://openreview\.net/\S+", "", text).strip()
     elements = [md(markdown(body, 1800))]
     if urls:
-        elements += [{"tag": "hr"}, button(urls[-1])]
+        elements += [{"tag": "hr"}, button(urls[-1], lang=norm_lang)]
     return card(title, "red" if alert else "green" if ready else "blue", elements)
 
 
-def baseline_card(pid, snapshot, *, schemas=None, venue_prefs=None):
+def baseline_card(pid, snapshot, *, schemas=None, venue_prefs=None, lang=None):
+    norm_lang = normalize_locale(lang)
+    t = notification_copy(norm_lang)
     meta = metadata_from_note(snapshot.get(pid) or {"id": pid})
     summary = summarize_snapshot_scores(snapshot, schemas=schemas, venue_prefs=venue_prefs, pid=pid)
     url = "https://openreview.net/forum?id=" + quote(pid, safe="")
-    return card("OpenReview Tracker · 监控已就绪", "green", [
+    return card(t["title_baseline"], "green", [
         md("**" + markdown(meta["title"] or pid, 260) + "**\n" + markdown(meta["venue"], 100)),
-        md(f"已建立首次基线，包含 **{len(snapshot)}** 条可见记录。后续变动会自动通知。"),
-        {"tag": "hr"}, md("**正式评审均分**\n" + average_text(summary)), button(url)])
+        md(t["baseline_body"].format(count=len(snapshot))),
+        {"tag": "hr"},
+        md(f"**{t['official_avg_heading']}**\n" + average_text(summary, lang=norm_lang)),
+        button(url, lang=norm_lang),
+    ])
 
 
-def test_card():
-    return card("OpenReview Tracker · 卡片样式测试", "blue", [
-        md("**飞书卡片已连接**\n这是一条样式测试，不代表真实论文发生变动。"), {"tag": "hr"},
-        md("**示例审稿人 A**\n评分 **4 → 6**　↑ 2\n原始分值：4: Borderline\n最新分值：6: Weak accept"),
-        md("**示例正式评审均分**\n4.00 → **4.50**（4 位审稿人）"),
-        {"tag": "hr"}, button("https://openreview.net", "打开 OpenReview"),
-        md("测试通知成功 · 后续论文动态将以此类卡片发送。")])
+def test_card(*, lang=None):
+    norm_lang = normalize_locale(lang)
+    t = notification_copy(norm_lang)
+    return card(t["title_test_card"], "blue", [
+        md(t["test_card_heading"]), {"tag": "hr"},
+        md(t["test_card_sample_reviewer"]),
+        md(t["test_card_sample_avg"]),
+        {"tag": "hr"}, button("https://openreview.net", t["btn_open_openreview"], lang=norm_lang),
+        md(t["test_card_footer"]),
+    ])
 
 
-def encode_card(value):
-    return json.dumps({"kind": "feishu_card_v2", "card": value}, ensure_ascii=False)
+def encode_card(value, *, lang=None):
+    payload = {"kind": "feishu_card_v2", "card": value}
+    if lang is not None:
+        payload["lang"] = normalize_locale(lang)
+    return json.dumps(payload, ensure_ascii=False)
 
 
-def decode_card(message):
+def decode_card(message, *, lang=None):
     if isinstance(message, dict) and message.get("schema") == "2.0":
         return message
     if isinstance(message, str):
@@ -309,5 +371,5 @@ def decode_card(message):
             envelope = None
         if isinstance(envelope, dict) and envelope.get("kind") == "feishu_card_v2":
             return envelope["card"]
-        return notice_card(message)
+        return notice_card(message, lang=lang)
     raise ValueError("Invalid notification message")

@@ -26,7 +26,7 @@ import {
   X,
 } from 'lucide-react';
 import { useApp } from '../context/AppContext';
-import { useI18n } from '../i18n';
+import { useI18n, type Locale } from '../i18n';
 import { apiGet, apiPost } from '../lib/api';
 import { Select } from '../components/Select';
 import {
@@ -35,6 +35,7 @@ import {
   isRecentAccountFailover,
   outcomeMeta,
   progressBasisLabel,
+  scoreDimensionLabel,
 } from '../lib/labels';
 import {
   countdown,
@@ -66,7 +67,7 @@ import {
 
 type DetailTab = 'reviews' | 'decisions' | 'discussion' | 'overview' | 'other';
 
-function shortOptionDescription(raw: unknown, numeric: number | null | undefined, locale: 'zh-CN' | 'en'): string {
+function shortOptionDescription(raw: unknown, numeric: number | null | undefined, locale: Locale): string {
   const str = displayValue(raw, locale).trim();
   if (!str) return '';
   if (numeric === null || numeric === undefined) return str;
@@ -97,7 +98,7 @@ function ScoreCell({
   scaleMax?: number | null;
   tooltip?: string;
   trajectory?: ScoreTrajectoryEntry;
-  locale: 'zh-CN' | 'en';
+  locale: Locale;
   notProvidedText: string;
   trajectoryTitle?: string;
 }) {
@@ -143,7 +144,7 @@ export function PaperDetailPage() {
   const { pid } = useParams<{ pid: string }>();
   const navigate = useNavigate();
   const { state, now, patchMonitor, refreshState, pushToast } = useApp();
-  const { t, locale, isZh, resolvedTimezone } = useI18n();
+  const { t, locale, resolvedTimezone } = useI18n();
   const timeOpts = useMemo(() => ({ timeZone: resolvedTimezone, locale }), [resolvedTimezone, locale]);
 
   const [details, setDetails] = useState<PaperDetailsResponse | null>(null);
@@ -200,7 +201,7 @@ export function PaperDetailPage() {
         );
         setDetails(data);
         setError('');
-        document.title = `${data.paper.title || data.paper.id} · OpenReview Tracker`;
+        document.title = t('detail.pageTitle', { title: data.paper.title || data.paper.id });
 
         if (tabInitializedForRef.current !== pid) {
           tabInitializedForRef.current = pid;
@@ -311,7 +312,7 @@ export function PaperDetailPage() {
   const handleExportRebuttal = async (mode: 'copy' | 'download') => {
     if (!pid) return;
     setExportBusy(mode);
-    const langParam = isZh ? 'zh' : 'en';
+    const langParam = encodeURIComponent(locale);
     try {
       const data = await apiGet<RebuttalExportResponse>(
         `monitors/${encodeURIComponent(pid)}/export?format=markdown&lang=${langParam}`,
@@ -345,18 +346,18 @@ export function PaperDetailPage() {
     if (!details) return [];
     const colMap = new Map<string, { field: string; label: string; scale?: number | null }>();
     (details.score_summary?.subscore_averages ?? []).forEach((s) => {
-      colMap.set(s.field, { field: s.field, label: s.label, scale: s.scale });
+      colMap.set(s.field, { field: s.field, label: scoreDimensionLabel(s.field, s.label, locale), scale: s.scale });
     });
     details.scores.forEach((row) => {
       (row.dimensions ?? []).forEach((dim) => {
         const key = dim.normalized_field || dim.field;
         if (dim.role === 'subscore' && !colMap.has(key)) {
-          colMap.set(key, { field: key, label: dim.label, scale: dim.scale_max });
+          colMap.set(key, { field: key, label: scoreDimensionLabel(key, dim.label, locale), scale: dim.scale_max });
         }
       });
     });
     return [...colMap.values()];
-  }, [details]);
+  }, [details, locale]);
 
   const hasPrimaryScoreCol = useMemo(
     () => Boolean(details?.scores.some((r) => r.score !== null)),
@@ -369,8 +370,10 @@ export function PaperDetailPage() {
 
   const primaryColLabel = useMemo(() => {
     const first = details?.scores.find((r) => r.score)?.score;
-    return first?.label || t('detail.colPrimary');
-  }, [details, t]);
+    return first
+      ? scoreDimensionLabel(first.normalized_field || first.field, first.label, locale)
+      : t('detail.colPrimary');
+  }, [details, locale, t]);
 
   const notesById = useMemo(() => {
     const map = new Map<string, PaperNote>();
@@ -507,7 +510,7 @@ export function PaperDetailPage() {
               </span>
             )}
             {note.confidence_numeric != null && (
-              <span className="pill" title={`Confidence: ${displayValue(note.confidence, locale)}`}>
+              <span className="pill" title={t('detail.confidenceTitle', { value: displayValue(note.confidence, locale) })}>
                 {t('detail.colConfidence')} <strong>{note.confidence_numeric}</strong>
                 {note.confidence_scale_max != null && `/${note.confidence_scale_max}`}
               </span>
@@ -1088,7 +1091,7 @@ export function PaperDetailPage() {
                               notProvidedText={t('common.notProvided')}
                               tooltip={
                                 row.confidence != null
-                                  ? `Confidence: ${displayValue(row.confidence, locale)}`
+                                  ? t('detail.confidenceTitle', { value: displayValue(row.confidence, locale) })
                                   : t('common.notProvided')
                               }
                             />
@@ -1133,14 +1136,14 @@ export function PaperDetailPage() {
                   <span className="muted-meta">{t('detail.dimensionAverages')}</span>
                   {details.score_summary.groups.map((g) => (
                     <span key={`p-${g.field}`} className="subscore-pill subscore-pill--prominent tabular-nums">
-                      <span>{g.label}</span>
+                      <span>{scoreDimensionLabel(g.field, g.label, locale)}</span>
                       <strong>{formatAverage(g.average)}</strong>
                       {g.scale != null && <span className="subscore-scale">/{g.scale}</span>}
                     </span>
                   ))}
                   {details.score_summary.subscore_averages?.map((sub) => (
                     <span key={`s-${sub.field}`} className="subscore-pill tabular-nums">
-                      <span className="subscore-label">{sub.label}</span>
+                      <span className="subscore-label">{scoreDimensionLabel(sub.field, sub.label, locale)}</span>
                       <strong>{formatAverage(sub.average)}</strong>
                       {sub.scale != null && <span className="subscore-scale">/{sub.scale}</span>}
                     </span>

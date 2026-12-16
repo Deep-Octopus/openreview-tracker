@@ -27,7 +27,7 @@ import {
   UserCog,
 } from 'lucide-react';
 import { useApp } from '../context/AppContext';
-import { useI18n } from '../i18n';
+import { LOCALE_OPTIONS, useI18n, type I18nKey, type Locale } from '../i18n';
 import { apiDelete, apiGet, apiPost, apiPut } from '../lib/api';
 import {
   checkForUpdates,
@@ -64,16 +64,16 @@ import { Switch } from '../components/Switch';
 
 type SettingsTab = 'notifications' | 'accounts' | 'runtime';
 
-const CHANNEL_TYPE_LIST: Array<{ type: NotificationChannelType; labelZh: string; labelEn: string }> = [
-  { type: 'feishu', labelZh: '飞书 / Lark 机器人', labelEn: 'Feishu / Lark Bot' },
-  { type: 'email', labelZh: 'Email (SMTP)', labelEn: 'Email (SMTP)' },
-  { type: 'telegram', labelZh: 'Telegram Bot', labelEn: 'Telegram Bot' },
-  { type: 'discord', labelZh: 'Discord Webhook', labelEn: 'Discord Webhook' },
-  { type: 'slack', labelZh: 'Slack Webhook', labelEn: 'Slack Webhook' },
-  { type: 'dingtalk', labelZh: '钉钉自定义机器人', labelEn: 'DingTalk Bot' },
-  { type: 'wecom', labelZh: '企业微信群机器人', labelEn: 'WeCom Bot' },
-  { type: 'bark', labelZh: 'Bark (iOS 推送)', labelEn: 'Bark (iOS Push)' },
-  { type: 'webhook', labelZh: '通用 JSON Webhook', labelEn: 'Generic JSON Webhook' },
+const CHANNEL_TYPE_LIST: Array<{ type: NotificationChannelType; labelKey: I18nKey }> = [
+  { type: 'feishu', labelKey: 'channel.feishu' },
+  { type: 'email', labelKey: 'channel.email' },
+  { type: 'telegram', labelKey: 'channel.telegram' },
+  { type: 'discord', labelKey: 'channel.discord' },
+  { type: 'slack', labelKey: 'channel.slack' },
+  { type: 'dingtalk', labelKey: 'channel.dingtalk' },
+  { type: 'wecom', labelKey: 'channel.wecom' },
+  { type: 'bark', labelKey: 'channel.bark' },
+  { type: 'webhook', labelKey: 'channel.webhook' },
 ];
 
 export function SettingsPage() {
@@ -306,7 +306,7 @@ function buildChannelPayload(draft: ChannelDraft): {
 
 function NotificationsTab() {
   const { state, refreshState, pushToast, browserNotifEnabled, setBrowserNotifEnabled } = useApp();
-  const { t, isZh } = useI18n();
+  const { t } = useI18n();
 
   const [channels, setChannels] = useState<NotificationChannel[]>([]);
   const [channelsLoaded, setChannelsLoaded] = useState(false);
@@ -362,7 +362,7 @@ function NotificationsTab() {
 
   const channelTypeLabel = (type: NotificationChannelType) => {
     const found = CHANNEL_TYPE_LIST.find((item) => item.type === type);
-    return found ? (isZh ? found.labelZh : found.labelEn) : type;
+    return found ? t(found.labelKey) : type;
   };
 
   const handleSaveChannel = async (e: React.FormEvent) => {
@@ -803,7 +803,7 @@ function NotificationsTab() {
                   }
                   options={CHANNEL_TYPE_LIST.map((item) => ({
                     value: item.type,
-                    label: isZh ? item.labelZh : item.labelEn,
+                    label: t(item.labelKey),
                   }))}
                 />
               </div>
@@ -1655,7 +1655,7 @@ function AccountTransferRow({
 
 function RuntimeTab() {
   const { state, now, refreshState, pushToast } = useApp();
-  const { t, locale, isZh, setLocale, timezonePref, setTimezonePref, resolvedTimezone } = useI18n();
+  const { t, locale, setLocale, timezonePref, setTimezonePref, resolvedTimezone } = useI18n();
   const timeOpts = { timeZone: resolvedTimezone, locale };
   const browserTz = getBrowserTimeZone();
 
@@ -1867,11 +1867,11 @@ function RuntimeTab() {
             <Select
               id={langSelectId}
               value={locale}
-              onChange={(val) => setLocale(val as 'zh-CN' | 'en')}
-              options={[
-                { value: 'zh-CN', label: '简体中文' },
-                { value: 'en', label: 'English' },
-              ]}
+              onChange={(val) => setLocale(val as Locale)}
+              options={LOCALE_OPTIONS.map((opt) => ({
+                value: opt.code,
+                label: opt.label,
+              }))}
             />
           </div>
 
@@ -1886,9 +1886,7 @@ function RuntimeTab() {
                 label:
                   opt.value === 'auto'
                     ? t('runtime.tzAuto', { tz: browserTz })
-                    : isZh
-                      ? opt.labelZh
-                      : opt.labelEn,
+                    : t(opt.labelKey),
               }))}
             />
           </div>
@@ -1914,7 +1912,7 @@ function RuntimeTab() {
           </div>
           <div className="desktop-version-pills">
             <span className="pill pill--good tabular-nums">
-              v{desktopInfo?.version || state?.app_version || '0.1.2'}
+              v{desktopInfo?.version || state?.app_version || '0.1.3'}
             </span>
             <span className="pill pill--muted">
               {desktopInfo

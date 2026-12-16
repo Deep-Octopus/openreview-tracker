@@ -107,7 +107,7 @@ export function MfaVerifier({
         setCode('');
         setHint('');
         setExpiredPrompt(true);
-        setError(err.message || '验证请求已过期，请重新开始验证登录。');
+        setError(err.message || t('mfa.expiredRestart'));
         return;
       }
       if (err.status === 429) {
@@ -165,7 +165,7 @@ export function MfaVerifier({
         }
       } catch (err) {
         if (!active) return;
-        applyFailure(err, '读取验证状态失败', 'login');
+        applyFailure(err, t('mfa.loadStatusFailed'), 'login');
       } finally {
         if (active) setLoading(false);
       }
@@ -208,7 +208,7 @@ export function MfaVerifier({
       );
       applyResult(res, true);
     } catch (err) {
-      applyFailure(err, '启动验证失败', 'login');
+      applyFailure(err, t('mfa.startFailed'), 'login');
     } finally {
       inFlightRef.current = false;
       setBusyAction(null);
@@ -241,9 +241,9 @@ export function MfaVerifier({
       if (res.email_retry_at) {
         setCooldowns((prev) => ({ ...prev, email: Math.max(prev.email, res.email_retry_at!) }));
       }
-      setHint(res.message || '邮箱验证码已发送，请查收邮件。');
+      setHint(res.message || t('mfa.emailSent'));
     } catch (err) {
-      applyFailure(err, '发送邮箱验证码失败', 'email');
+      applyFailure(err, t('mfa.sendEmailFailed'), 'email');
     } finally {
       inFlightRef.current = false;
       setBusyAction(null);
@@ -255,12 +255,12 @@ export function MfaVerifier({
     if (inFlightRef.current || busyAction !== null || verifyCooldown > 0 || !authState?.challenge_id) return;
     if (isChallengeExpiredLocally) {
       setExpiredPrompt(true);
-      setError('本次验证请求已过期，请先重新开始验证登录。');
+      setError(t('mfa.expiredRestart'));
       return;
     }
     const trimmed = code.trim();
     if (!/^\d+$/.test(trimmed)) {
-      setError('请填写纯数字验证码。');
+      setError(t('mfa.digitsOnly'));
       return;
     }
     inFlightRef.current = true;
@@ -280,7 +280,7 @@ export function MfaVerifier({
       setRateLimitInfo(null);
       applyResult(res, true);
     } catch (err) {
-      applyFailure(err, '验证码校验失败', 'verify');
+      applyFailure(err, t('mfa.verifyFailed'), 'verify');
     } finally {
       inFlightRef.current = false;
       setBusyAction(null);
@@ -315,7 +315,7 @@ export function MfaVerifier({
         setExpiredPrompt(false);
         setError('');
       } else {
-        applyFailure(err, '取消验证失败', 'login');
+        applyFailure(err, t('mfa.cancelFailed'), 'login');
       }
     } finally {
       inFlightRef.current = false;

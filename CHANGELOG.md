@@ -6,6 +6,17 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and
 
 ---
 
+## [0.1.3] - 2026-12-16
+
+### Highlights / 核心更新
+- **Full-Stack 6-Locale Internationalization / 全端 6 语种国际化支持**：Added native localization for **Simplified Chinese (`zh-CN`)**, **Traditional Chinese (`zh-TW`)**, **English (`en`)**, **Japanese (`ja`)**, **Korean (`ko`)**, and **German (`de`)** across the web workbench, Menu Bar popover (`/tray`), backend notifications & conference reminders, Feishu cards, and Rebuttal Markdown exports (`?lang=` supported). Unsupported OS/browser locales strictly fall back to English (`en`), while legacy `"zh"` settings seamlessly migrate to `"zh-CN"`.
+- **Modular Lazy Locale Chunks & Topbar Switcher / 模块化懒加载词典与顶栏 6 语切换器**：Split translations into on-demand Vite locale chunks (shrinking the initial JS bundle while adding 4 new languages), upgraded the header to a compact Globe 6-locale dropdown synced with Settings, localized score dimension labels and check diagnostics, and verified zero overflow in German (`de`) and Japanese (`ja`) layouts.
+- **Localized Native Desktop Tray Menu & Loopback ACL / 桌面端原生托盘菜单 6 语化**：Added 6-locale right-click Menu Bar / System Tray menus and tooltips in the Tauri v2 desktop app (`Open`, `Sync All`, `Pause/Resume`, `Launch at Login`, `Check for Updates`, `Quit`) with real-time syncing via the loopback-ACL-protected `set_app_language` command and persistent cold-start locale detection.
+- **Multi-Arch Docker Build Fix / 修复多架构 Docker 构建死锁**：Pinned the `ui-builder` stage in `Dockerfile` to `FROM --platform=$BUILDPLATFORM node:22-alpine AS ui-builder` so `linux/arm64` builds run Node natively instead of stalling under QEMU emulation.
+- **macOS Documentation & Release Notes Polish / macOS 文档与发版说明统一**：Standardized Apple chip references to **Apple Silicon** and updated macOS quarantine removal commands across README and release notes to `sudo xattr -cr "/Applications/OpenReview Tracker.app"`.
+
+---
+
 ## [v0.1.2] - 2026-12-16
 
 ### Highlights / 核心更新

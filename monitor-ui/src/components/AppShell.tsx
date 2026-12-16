@@ -11,16 +11,16 @@ import {
   Settings,
   ChevronDown,
   ExternalLink,
-  Languages,
 } from 'lucide-react';
 import { useApp } from '../context/AppContext';
 import { useI18n } from '../i18n';
 import { apiPost } from '../lib/api';
 import { formatTime, timeAgo } from '../lib/time';
+import { LanguageSwitcher } from './LanguageSwitcher';
 
 export function AppShell({ children }: { children: React.ReactNode }) {
   const { state, now, refreshState, pushToast, logout } = useApp();
-  const { locale, isZh, toggleLocale, t, resolvedTimezone } = useI18n();
+  const { locale, t, resolvedTimezone } = useI18n();
   const location = useLocation();
   const navigate = useNavigate();
   const [popoverOpen, setPopoverOpen] = useState(false);
@@ -153,16 +153,7 @@ export function AppShell({ children }: { children: React.ReactNode }) {
           </div>
 
           <div className="topbar-right">
-            <button
-              type="button"
-              className="lang-toggle-btn"
-              aria-label={t('nav.langSwitchAria')}
-              title={isZh ? 'Switch to English' : '切换为简体中文'}
-              onClick={toggleLocale}
-            >
-              <Languages size={14} aria-hidden="true" />
-              <span>{isZh ? 'EN' : '中文'}</span>
-            </button>
+            <LanguageSwitcher />
 
             <div className="status-capsule-wrap" ref={capsuleRef}>
               <button

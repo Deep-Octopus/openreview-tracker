@@ -37,6 +37,7 @@ from urllib.parse import parse_qsl, quote, quote_plus, urlencode, urlparse, urlu
 from urllib.request import Request, urlopen
 
 from .feishu_cards import decode_card, encode_card, test_card
+from .i18n import all_localized_values, normalize_locale, notification_copy
 
 log = logging.getLogger("monitor.notifiers")
 
@@ -552,15 +553,25 @@ def _strip_feishu_md(text: str) -> str:
     return html.unescape(cleaned).strip()
 
 
+def _title_matches_key(title: str, key: str) -> bool:
+    for val in all_localized_values(key):
+        tail = val.split("·")[-1].strip() if "·" in val else val
+        if val in title or (tail and tail in title):
+            return True
+    return False
+
+
 def extract_event_from_message(message: str | dict[str, Any]) -> dict[str, Any]:
     """Decode an outbox body (notification_v1 / feishu_card_v2 / plain text) into a canonical event."""
     card_obj = None
     explicit_event = None
+    envelope_lang: str | None = None
 
     if isinstance(message, dict):
         if message.get("kind") == "feishu_card_v2":
             card_obj = message.get("card")
             explicit_event = message.get("event")
+            envelope_lang = message.get("lang")
         elif message.get("schema") == "2.0":
             card_obj = message
         elif "title" in message and "body" in message:
@@ -574,12 +585,14 @@ def extract_event_from_message(message: str | dict[str, Any]) -> dict[str, Any]:
             if parsed.get("kind") == "feishu_card_v2":
                 card_obj = parsed.get("card")
                 explicit_event = parsed.get("event")
+                envelope_lang = parsed.get("lang")
             elif parsed.get("schema") == "2.0":
                 card_obj = parsed
             elif "title" in parsed and "body" in parsed:
                 explicit_event = parsed
 
     if isinstance(explicit_event, dict):
+        ev_lang = explicit_event.get("lang") or envelope_lang
         return {
             "kind": str(explicit_event.get("kind") or "update"),
             "title": str(explicit_event.get("title") or "OpenReview Tracker"),
@@ -592,6 +605,7 @@ def extract_event_from_message(message: str | dict[str, Any]) -> dict[str, Any]:
             "severity": str(explicit_event.get("severity") or "info"),
             "fields": list(explicit_event.get("fields") or []),
             "timestamp": float(explicit_event.get("timestamp") or time.time()),
+            **({"lang": normalize_locale(ev_lang)} if ev_lang else {}),
         }
 
     if isinstance(card_obj, dict):
@@ -602,6 +616,7 @@ def extract_event_from_message(message: str | dict[str, Any]) -> dict[str, Any]:
         lines: list[str] = []
         fields: list[dict[str, str]] = []
         url = ""
+        ignored_footers = set(all_localized_values("footer_snapshot"))
 
         def collect(elements):
             nonlocal url
@@ -611,7 +626,12 @@ def extract_event_from_message(message: str | dict[str, Any]) -> dict[str, Any]:
                 tag = el.get("tag")
                 if tag == "markdown":
                     txt = _strip_feishu_md(el.get("content", ""))
-                    if txt and not txt.startswith("OpenReview Tracker · 基于") and not txt.startswith("OpenReview Monitor · 基于"):
+                    if (
+                        txt
+                        and txt not in ignored_footers
+                        and not txt.startswith("OpenReview Tracker · 基于")
+                        and not txt.startswith("OpenReview Monitor · 基于")
+                    ):
                         lines.append(txt)
                 elif tag == "column_set":
                     for col in el.get("columns") or []:
@@ -636,13 +656,18 @@ def extract_event_from_message(message: str | dict[str, Any]) -> dict[str, Any]:
         paper_id_match = re.search(r"forum\?id=([A-Za-z0-9_-]+)", url)
         pid = paper_id_match.group(1) if paper_id_match else ""
         body_text = "\n\n".join(lines).strip()
-        kind = "score_change" if "评分更新" in title else (
-            "milestone_reminder" if "节点提醒" in title else (
-                "baseline" if "监控已就绪" in title else (
-                    "check_error" if "检查异常" in title else "update"
-                )
-            )
-        )
+        if _title_matches_key(title, "title_score_update"):
+            kind = "score_change"
+        elif _title_matches_key(title, "title_decision_update"):
+            kind = "decision"
+        elif _title_matches_key(title, "title_milestone"):
+            kind = "milestone_reminder"
+        elif _title_matches_key(title, "title_baseline"):
+            kind = "baseline"
+        elif _title_matches_key(title, "title_check_error"):
+            kind = "check_error"
+        else:
+            kind = "update"
         return {
             "kind": kind,
             "title": title,
@@ -655,16 +680,22 @@ def extract_event_from_message(message: str | dict[str, Any]) -> dict[str, Any]:
             "severity": severity,
             "fields": fields,
             "timestamp": time.time(),
+            **({"lang": normalize_locale(envelope_lang)} if envelope_lang else {}),
         }
 
     text = str(message or "").strip()
     first_line = text.splitlines()[0] if text else "OpenReview Tracker"
     urls = re.findall(r"https://openreview\.net/(?:forum\?id=|pdf\?id=)[A-Za-z0-9_-]+", text)
     url = urls[-1] if urls else ""
-    pid_match = re.search(r"forum\?id=([A-Za-z0-9_-]+)", url) or re.search(r"论文：([A-Za-z0-9_-]+)", text)
+    pid_match = (
+        re.search(r"forum\?id=([A-Za-z0-9_-]+)", url)
+        or re.search(r"(?:论文|論文|Paper|논문|Beitrag)[：:]\s*([A-Za-z0-9_-]+)", text)
+    )
     pid = pid_match.group(1) if pid_match else ""
-    severity = "error" if "检查异常" in text else ("success" if "监控已就绪" in text else "info")
-    kind = "mfa_required" if "2FA" in text else ("check_error" if "检查异常" in text else "notice")
+    is_err = _title_matches_key(text, "title_check_error")
+    is_ready = _title_matches_key(text, "title_baseline")
+    severity = "error" if is_err else ("success" if is_ready else "info")
+    kind = "mfa_required" if "2FA" in text else ("check_error" if is_err else "notice")
     return {
         "kind": kind,
         "title": first_line[:120],
@@ -680,21 +711,21 @@ def extract_event_from_message(message: str | dict[str, Any]) -> dict[str, Any]:
     }
 
 
-def make_test_message(channel_name: str = "") -> str:
-    """Build a test notification message encoded compatibly with all channels."""
-    card_obj = test_card()
+def make_test_message(channel_name: str = "", *, lang: str | None = None) -> str:
+    """Build a localized test notification message encoded compatibly with all channels."""
+    norm_lang = normalize_locale(lang)
+    t = notification_copy(norm_lang)
+    card_obj = test_card(lang=norm_lang)
+    body = (
+        t["test_channel_body_named"].format(name=channel_name)
+        if channel_name
+        else t["test_channel_body_plain"]
+    )
     event = {
         "kind": "test",
-        "title": "OpenReview Tracker · 通知渠道测试",
-        "body": (
-            f"渠道「{channel_name}」已连通。\n"
-            "示例评审变化：Reviewer A 评分 4 → 6（↑ 2），正式评审均分 4.00 → 4.50。\n"
-            "这是一条测试通知，不代表真实论文发生变动。"
-        ) if channel_name else (
-            "通知渠道已连通。\n"
-            "示例评审变化：Reviewer A 评分 4 → 6（↑ 2），正式评审均分 4.00 → 4.50。\n"
-            "这是一条测试通知，不代表真实论文发生变动。"
-        ),
+        "lang": norm_lang,
+        "title": t["title_test_channel"],
+        "body": body,
         "paper_id": "",
         "paper_title": "Sample Paper (Test Notification)",
         "venue": "OpenReview Tracker",
@@ -702,12 +733,15 @@ def make_test_message(channel_name: str = "") -> str:
         "route": "/settings",
         "severity": "info",
         "fields": [
-            {"name": "示例审稿人", "value": "4 → 6 (↑ 2)"},
-            {"name": "示例均分", "value": "4.00 → 4.50 (4 reviews)"},
+            {"name": t["test_field_reviewer"], "value": "4 → 6 (↑ 2)"},
+            {"name": t["test_field_avg"], "value": t["test_field_avg_val"]},
         ],
         "timestamp": time.time(),
     }
-    return json.dumps({"kind": "feishu_card_v2", "card": card_obj, "event": event}, ensure_ascii=False)
+    return json.dumps(
+        {"kind": "feishu_card_v2", "lang": norm_lang, "card": card_obj, "event": event},
+        ensure_ascii=False,
+    )
 
 
 # ---------------------------------------------------------------------------
@@ -747,10 +781,11 @@ def build_email_message(event: dict[str, Any], cfg: dict[str, Any]) -> EmailMess
         f"<strong>{html.escape(f['name'])}</strong><br>{html.escape(f['value']).replace(chr(10), '<br>')}</div>"
         for f in (event.get("fields") or [])
     )
+    link_label = notification_copy(event.get("lang"))["link_view_openreview"]
     link_html = (
         f"<p style='margin-top:16px'><a href='{html.escape(event['url'], quote=True)}' "
         f"style='display:inline-block;padding:8px 14px;background:#2563eb;color:#fff;text-decoration:none;border-radius:6px'>"
-        f"View on OpenReview</a></p>"
+        f"{html.escape(link_label)}</a></p>"
         if event.get("url")
         else ""
     )
@@ -831,11 +866,12 @@ def build_slack_payload(event: dict[str, Any]) -> dict[str, Any]:
             ],
         })
     if event.get("url"):
+        link_label = notification_copy(event.get("lang"))["link_view_openreview"]
         blocks.append({"type": "divider"})
         blocks.append({
             "type": "context",
             "elements": [
-                {"type": "mrkdwn", "text": f"<{event['url']}|View on OpenReview> · OpenReview Tracker"}
+                {"type": "mrkdwn", "text": f"<{event['url']}|{link_label}> · OpenReview Tracker"}
             ],
         })
     return {"text": event["title"], "blocks": blocks}
@@ -860,7 +896,8 @@ def build_dingtalk_payload(event: dict[str, Any]) -> dict[str, Any]:
     for field in event.get("fields") or []:
         lines.append(f"\n**{field['name']}**\n{field['value']}")
     if event.get("url"):
-        lines.append(f"\n[查看 OpenReview 原文]({event['url']})")
+        link_label = notification_copy(event.get("lang"))["link_view_openreview"]
+        lines.append(f"\n[{link_label}]({event['url']})")
     text = "\n".join(lines)[:4000]
     return {"msgtype": "markdown", "markdown": {"title": event["title"][:120], "text": text}}
 
@@ -872,7 +909,8 @@ def build_wecom_payload(event: dict[str, Any]) -> dict[str, Any]:
     for field in event.get("fields") or []:
         lines.append(f"> **{field['name']}**\n> " + field["value"].replace("\n", "\n> "))
     if event.get("url"):
-        lines.append(f"[查看 OpenReview 原文]({event['url']})")
+        link_label = notification_copy(event.get("lang"))["link_view_openreview"]
+        lines.append(f"[{link_label}]({event['url']})")
     content = "\n\n".join(lines)[:3800]
     return {"msgtype": "markdown", "markdown": {"content": content}}
 

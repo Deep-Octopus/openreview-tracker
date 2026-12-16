@@ -217,7 +217,7 @@ export interface RebuttalExportResponse {
   filename: string;
   markdown: string;
   paper_id: string;
-  lang: 'zh' | 'en' | string;
+  lang: 'zh-CN' | 'zh-TW' | 'en' | 'ja' | 'ko' | 'de' | string;
 }
 
 export interface SnapshotSummary {
@@ -299,6 +299,9 @@ export interface AppState {
   active_limit: number;
   total_limit: number;
   interval: number;
+  language?: string | null;
+  effective_language?: string;
+  supported_locales?: string[];
   username: string;
   has_password: boolean;
   accounts: AccountInfo[];

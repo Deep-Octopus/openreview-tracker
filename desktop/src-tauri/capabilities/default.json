@@ -24,6 +24,7 @@
     "allow-set-autostart",
     "allow-check-for-updates",
     "allow-install-update",
-    "allow-open-external-url"
+    "allow-open-external-url",
+    "allow-set-app-language"
   ]
 }

@@ -79,6 +79,13 @@ from .notifiers import (
     validate_and_normalize_channel_config,
 )
 from .openreview_sessions import POOL, RequestFailure
+from .i18n import (
+    SUPPORTED_LOCALES,
+    get_configured_locale,
+    normalize_config_language,
+    normalize_locale,
+    validate_locale,
+)
 from .runtime_exec import build_subcommand, resolve_static_monitor_dir
 from .totp import normalize_totp_secret
 from .version import APP_VERSION, check_latest_release, get_github_repo
@@ -138,6 +145,8 @@ class Store:
             if normalize_paper_states(self.data["config"]):
                 changed = True
             if normalize_paper_failovers(self.data["config"]):
+                changed = True
+            if normalize_config_language(self.data["config"]):
                 changed = True
             if changed:
                 self.save()
@@ -221,6 +230,7 @@ class Store:
                 migrate_accounts(self.data["config"])
                 normalize_paper_states(self.data["config"])
                 normalize_paper_failovers(self.data["config"])
+                normalize_config_language(self.data["config"])
             atomic_write(self.path, self.cipher.encrypt(json.dumps(self.data).encode()))
             self._disk_sig = settings_file_signature(self.path)
             self._snapshot_worker_fields()
@@ -237,6 +247,7 @@ class Store:
             "OPENREVIEW_PASSWORD": "",
             "OPENREVIEW_TOTP_SECRET": "",
             "MONITOR_SETTINGS_DIR": str(self.directory),
+            "MONITOR_LANGUAGE": get_configured_locale(cfg),
             "STATE_DB": str(self.directory / "monitor.sqlite3"),
             "PYTHONUNBUFFERED": "1",
         })
@@ -330,6 +341,14 @@ class MonitorSettings(BaseModel):
     password: str = Field(default="", max_length=500)
     clear_credentials: bool = False
     clear_feishu_secret: bool = False
+    language: str | None = Field(default=None, max_length=32)
+
+    @field_validator("language")
+    @classmethod
+    def check_language(cls, value):
+        if value is None or not str(value).strip():
+            return None
+        return validate_locale(value)
 
 
 class ProbeInput(BaseModel):
@@ -387,7 +406,28 @@ class ReminderInput(BaseModel):
 
 class RuntimeInput(BaseModel):
     model_config = ConfigDict(extra="forbid")
-    interval: int = Field(ge=60, le=86400)
+    interval: int | None = Field(default=None, ge=60, le=86400)
+    language: str | None = Field(default=None, max_length=32)
+
+    @field_validator("language")
+    @classmethod
+    def check_language(cls, value):
+        if value is None or not str(value).strip():
+            return None
+        return validate_locale(value)
+
+
+class SettingsPatchInput(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+    language: str | None = Field(default=None, max_length=32)
+    interval: int | None = Field(default=None, ge=60, le=86400)
+
+    @field_validator("language")
+    @classmethod
+    def check_language(cls, value):
+        if value is None or not str(value).strip():
+            return None
+        return validate_locale(value)
 
 
 class AccountInput(BaseModel):
@@ -891,6 +931,9 @@ def create_app(directory=None, static_dir=None):
                       "active_limit": ACTIVE_LIMIT,
                       "total_limit": TOTAL_LIMIT,
                       "interval": cfg.get("interval", 300),
+                      "language": cfg.get("language"),
+                      "effective_language": get_configured_locale(cfg),
+                      "supported_locales": list(SUPPORTED_LOCALES),
                       "username": cfg.get("username", ""), "has_password": bool(cfg.get("password")),
                       "accounts": [{"id": key, "username": account["username"],
                                     "paper_ids": [pid for pid in act_papers
@@ -1030,11 +1073,16 @@ def create_app(directory=None, static_dir=None):
         return result
 
     @app.get("/api/monitors/{pid}/export", dependencies=[Depends(require_admin)])
-    def export_monitor_rebuttal(pid: str, format: str = "markdown", lang: str = "zh", download: bool = False):
+    def export_monitor_rebuttal(pid: str, format: str = "markdown", lang: str | None = None, download: bool = False):
         if format.strip().lower() != "markdown":
             raise HTTPException(400, "目前仅支持 markdown 导出格式。")
         details = paper_details(pid)
-        exported = build_rebuttal_markdown(details, lang=lang)
+        if lang is not None and lang.strip():
+            eff_lang = normalize_locale(lang)
+        else:
+            with app.state.store.lock:
+                eff_lang = get_configured_locale(app.state.store.data.get("config", {}))
+        exported = build_rebuttal_markdown(details, lang=eff_lang)
         if download:
             return Response(
                 content=exported["markdown"],
@@ -1764,10 +1812,11 @@ def create_app(directory=None, static_dir=None):
             if target is None:
                 raise HTTPException(404, "通知渠道不存在。")
             channel_copy = {**target, "config": dict(target.get("config") or {})}
+            eff_lang = get_configured_locale(cfg)
         try:
             send_channel(
                 channel_copy,
-                make_test_message(channel_copy.get("name", "")),
+                make_test_message(channel_copy.get("name", ""), lang=eff_lang),
                 verify_dns=channel_copy["type"] in {"webhook", "bark", "email"},
             )
         except ValueError as exc:
@@ -1849,11 +1898,65 @@ def create_app(directory=None, static_dir=None):
     @app.post("/api/runtime", dependencies=[Depends(require_admin)])
     def runtime(data: RuntimeInput):
         store = app.state.store
+        restart_needed = False
         with store.lock:
-            store.data.setdefault("config", {})["interval"] = data.interval
+            cfg = store.data.setdefault("config", {})
+            if data.interval is not None:
+                if cfg.get("interval") != data.interval:
+                    cfg["interval"] = data.interval
+                    restart_needed = True
+            if data.language is not None:
+                cfg["language"] = data.language
+            if data.interval is None and data.language is None:
+                raise HTTPException(400, "No runtime settings provided.")
             store.save()
-            app.state.supervisor.restart()
-        return {"message": "检查间隔已更新。"}
+            if restart_needed:
+                app.state.supervisor.restart()
+            eff_lang = get_configured_locale(cfg)
+        return {
+            "message": "检查间隔已更新。" if data.interval is not None else "语言设置已保存。",
+            "interval": cfg.get("interval", 300),
+            "language": cfg.get("language"),
+            "effective_language": eff_lang,
+        }
+
+    @app.get("/api/settings", dependencies=[Depends(require_admin)])
+    def get_settings():
+        store = app.state.store
+        with store.lock:
+            cfg = store.data.get("config", {})
+            return {
+                "language": cfg.get("language"),
+                "effective_language": get_configured_locale(cfg),
+                "supported_locales": list(SUPPORTED_LOCALES),
+                "interval": cfg.get("interval", 300),
+                "reminders": reminder_settings(cfg),
+            }
+
+    @app.patch("/api/settings", dependencies=[Depends(require_admin)])
+    @app.put("/api/settings", dependencies=[Depends(require_admin)])
+    def patch_settings(data: SettingsPatchInput):
+        store = app.state.store
+        restart_needed = False
+        with store.lock:
+            cfg = store.data.setdefault("config", {})
+            if data.language is not None:
+                cfg["language"] = data.language
+            if data.interval is not None and cfg.get("interval") != data.interval:
+                cfg["interval"] = data.interval
+                restart_needed = True
+            store.save()
+            if restart_needed:
+                app.state.supervisor.restart()
+            eff_lang = get_configured_locale(cfg)
+            saved_lang = cfg.get("language")
+            saved_interval = cfg.get("interval", 300)
+        return {
+            "message": "设置已更新。",
+            "language": saved_lang,
+            "effective_language": eff_lang,
+            "interval": saved_interval,
+        }
 
     @app.post("/api/settings", dependencies=[Depends(require_admin)], deprecated=True)
     def save_settings(data: MonitorSettings, response: Response):
@@ -1880,6 +1983,8 @@ def create_app(directory=None, static_dir=None):
             cfg = {**old, "papers": papers, "interval": data.interval, "webhook": webhook,
                    "feishu_secret": "" if data.clear_feishu_secret else (data.feishu_secret or old.get("feishu_secret", "")),
                    "username": username, "password": password}
+            if data.language is not None:
+                cfg["language"] = data.language
             store.data.update(config=cfg, enabled=True)
             store.save()
             app.state.supervisor.restart()

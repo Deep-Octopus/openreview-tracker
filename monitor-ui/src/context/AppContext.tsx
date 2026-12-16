@@ -39,7 +39,7 @@ interface AppContextValue {
 const AppContext = createContext<AppContextValue | null>(null);
 
 export function AppProvider({ children }: { children: React.ReactNode }) {
-  const { t } = useI18n();
+  const { t, syncLocaleFromBackend } = useI18n();
   const navigate = useNavigate();
 
   const [session, setSession] = useState<SessionInfo | null>(null);
@@ -117,6 +117,7 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
         }
         setState(next);
         setStateError(null);
+        syncLocaleFromBackend(next.language);
         return next;
       } catch (err) {
         if (err instanceof ApiError && err.status === 401) {
@@ -133,7 +134,7 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
     })();
     inFlightRef.current = promise;
     return promise;
-  }, [pushToast, t]);
+  }, [pushToast, syncLocaleFromBackend, t]);
 
   const refreshSession = useCallback(async (): Promise<SessionInfo> => {
     try {

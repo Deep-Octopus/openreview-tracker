@@ -106,10 +106,55 @@
     </main>
     <script>
       (function () {
-        var lang = (navigator.language || "").toLowerCase();
+        var copy = {
+          "zh-CN": "正在启动本地监控服务…",
+          "zh-TW": "正在啟動本機監控服務…",
+          en: "Starting local monitor…",
+          ja: "ローカル監視サービスを起動中…",
+          ko: "로컬 모니터링 서비스 시작 중…",
+          de: "Starte lokalen Überwachungsdienst…"
+        };
+        function matchLocale(raw) {
+          if (!raw) return null;
+          var clean = String(raw).trim().split(/[.;@]/)[0].replace(/_/g, "-").toLowerCase();
+          var parts = clean.split("-").filter(Boolean);
+          if (!parts.length) return null;
+          if (parts[0] === "zh") {
+            for (var i = 1; i < parts.length; i++) {
+              if (parts[i] === "tw" || parts[i] === "hk" || parts[i] === "mo" || parts[i] === "hant") {
+                return "zh-TW";
+              }
+            }
+            return "zh-CN";
+          }
+          if (parts[0] === "en") return "en";
+          if (parts[0] === "ja") return "ja";
+          if (parts[0] === "ko") return "ko";
+          if (parts[0] === "de") return "de";
+          return null;
+        }
+        var candidates = [];
+        try {
+          var saved = window.localStorage && window.localStorage.getItem("orm.locale");
+          if (saved) candidates.push(saved);
+        } catch (e) {}
+        if (Array.isArray(navigator.languages) && navigator.languages.length) {
+          candidates = candidates.concat(navigator.languages);
+        } else if (navigator.language) {
+          candidates.push(navigator.language);
+        }
+        var resolved = "en";
+        for (var j = 0; j < candidates.length; j++) {
+          var hit = matchLocale(candidates[j]);
+          if (hit) {
+            resolved = hit;
+            break;
+          }
+        }
+        document.documentElement.lang = resolved;
         var el = document.getElementById("status");
-        if (el && lang.indexOf("zh") === 0) {
-          el.textContent = "正在启动本地监控服务…";
+        if (el && copy[resolved]) {
+          el.textContent = copy[resolved];
         }
       })();
     </script>

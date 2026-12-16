@@ -2,6 +2,7 @@ import MarkdownIt from 'markdown-it';
 import texmath from 'markdown-it-texmath';
 import katex from 'katex';
 import DOMPurify from 'dompurify';
+import { translate } from '../i18n/store';
 
 export function renderRichTextHtml(source: string): string {
   const md = new MarkdownIt({
@@ -45,9 +46,10 @@ export function renderRichTextHtml(source: string): string {
     const token = tokens[idx];
     const href = md.utils.escapeHtml(token.attrGet('src') || '');
     const label = md.utils.escapeHtml(
-      self.renderInlineAsText(token.children || [], options, env) || '图片',
+      self.renderInlineAsText(token.children || [], options, env) || translate('richtext.imageFallback'),
     );
-    return `<a class="md-image-link" href="${href}" target="_blank" rel="noopener noreferrer">图片：${label} ↗</a>`;
+    const linkText = translate('richtext.imageLink', { label });
+    return `<a class="md-image-link" href="${href}" target="_blank" rel="noopener noreferrer">${linkText}</a>`;
   };
 
   const rendered = md.render(String(source));

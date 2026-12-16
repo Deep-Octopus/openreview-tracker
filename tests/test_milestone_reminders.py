@@ -23,7 +23,7 @@ class Reminders(unittest.TestCase):
         self.path = str(Path(self.tmp.name) / "state.sqlite3")
         self.db = w.connect(self.path)
         self.runtime = {"enabled": True, "config": {
-            "papers": ["paper"], "webhook": "fixture", "feishu_enabled": True,
+            "papers": ["paper"], "webhook": "fixture", "feishu_enabled": True, "language": "zh-CN",
             "paper_metadata": {"paper": {"title": "A <safe> paper", "venue": "Example 2027", "venue_id": VENUE}}}}
         self.db.execute("INSERT INTO snapshots VALUES (?,?)", ("paper", json.dumps({
             "paper": {"id": "paper", "content": {"title": "A paper", "venueid": VENUE}}})))

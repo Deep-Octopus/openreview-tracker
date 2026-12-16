@@ -1,4 +1,4 @@
-FROM node:22-alpine AS ui-builder
+FROM --platform=$BUILDPLATFORM node:22-alpine AS ui-builder
 WORKDIR /ui
 COPY monitor-ui/package.json monitor-ui/package-lock.json ./
 RUN npm ci

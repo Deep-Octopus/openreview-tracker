@@ -20,6 +20,7 @@ import {
   isRecentAccountFailover,
   primaryScoreAverage,
   primaryScoreScale,
+  scoreDimensionLabel,
 } from '../lib/labels';
 import {
   countdown,
@@ -191,7 +192,7 @@ export function PaperCard({
               <div className="subscore-row">
                 {subscores.map((sub) => (
                   <span key={sub.field} className="subscore-pill subscore-pill--prominent tabular-nums">
-                    <span className="subscore-label">{sub.label}</span>
+                    <span className="subscore-label">{scoreDimensionLabel(sub.field, sub.label, locale)}</span>
                     <strong>{formatAverage(sub.average)}</strong>
                     {sub.scale != null && <span className="subscore-scale">/{sub.scale}</span>}
                   </span>
@@ -204,7 +205,9 @@ export function PaperCard({
                 <div className="score-avg-box tabular-nums">
                   {summary.groups.length === 1 ? (
                     <>
-                      <span className="score-avg-label">{summary.groups[0].label || t('card.avg')}</span>
+                      <span className="score-avg-label">
+                        {scoreDimensionLabel(summary.groups[0].field, summary.groups[0].label, locale) || t('card.avg')}
+                      </span>
                       <strong className="score-avg-value">{formatAverage(summary.groups[0].average)}</strong>
                       {summary.groups[0].scale != null && (
                         <span className="score-avg-scale">/ {summary.groups[0].scale}</span>
@@ -215,7 +218,7 @@ export function PaperCard({
                     <div className="score-multi-group">
                       {summary.groups.map((g) => (
                         <span key={`${g.field}-${g.scale}`} className="subscore-pill subscore-pill--prominent tabular-nums">
-                          <span>{g.label}</span>
+                          <span>{scoreDimensionLabel(g.field, g.label, locale)}</span>
                           <strong>{formatAverage(g.average)}</strong>
                           {g.scale != null && <span className="subscore-scale">/{g.scale}</span>}
                         </span>
@@ -263,17 +266,20 @@ export function PaperCard({
 
               {subscores.length > 0 && (
                 <div className="subscore-row" aria-label={t('card.subscoresAria')}>
-                  {subscores.map((sub) => (
-                    <span
-                      key={sub.field}
-                      className="subscore-pill tabular-nums"
-                      title={t('card.subscoreTitle', { label: sub.label, count: sub.count })}
-                    >
-                      <span className="subscore-label">{sub.label}</span>
-                      <strong>{formatAverage(sub.average)}</strong>
-                      {sub.scale != null && <span className="subscore-scale">/{sub.scale}</span>}
-                    </span>
-                  ))}
+                  {subscores.map((sub) => {
+                    const dimLabel = scoreDimensionLabel(sub.field, sub.label, locale);
+                    return (
+                      <span
+                        key={sub.field}
+                        className="subscore-pill tabular-nums"
+                        title={t('card.subscoreTitle', { label: dimLabel, count: sub.count })}
+                      >
+                        <span className="subscore-label">{dimLabel}</span>
+                        <strong>{formatAverage(sub.average)}</strong>
+                        {sub.scale != null && <span className="subscore-scale">/{sub.scale}</span>}
+                      </span>
+                    );
+                  })}
                 </div>
               )}
             </>

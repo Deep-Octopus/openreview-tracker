@@ -1,32 +1,34 @@
 import type { ProgressEvent } from '../types';
+import type { I18nKey } from '../i18n/locales/en';
+import { getActiveLocale, setActiveLocale, translate } from '../i18n/store';
+import type { Locale } from '../i18n/types';
 
-export type SupportedLocale = 'zh-CN' | 'en';
+export type SupportedLocale = Locale;
 
 export const APP_TIMEZONE = 'Asia/Shanghai';
 export const TIMEZONE_STORAGE_KEY = 'orm.timezone';
 
-export const DISPLAY_TIMEZONE_OPTIONS: Array<{ value: string; labelZh: string; labelEn: string }> = [
-  { value: 'auto', labelZh: '自动（浏览器本地时区）', labelEn: 'Auto (Browser Local)' },
-  { value: 'Asia/Shanghai', labelZh: 'Asia/Shanghai (北京时间 UTC+8)', labelEn: 'Asia/Shanghai (UTC+8)' },
-  { value: 'UTC', labelZh: 'UTC (协调世界时)', labelEn: 'UTC (Coordinated Universal Time)' },
-  { value: 'America/New_York', labelZh: 'America/New_York (美东时间)', labelEn: 'America/New_York (US Eastern)' },
-  { value: 'America/Los_Angeles', labelZh: 'America/Los_Angeles (美西时间)', labelEn: 'America/Los_Angeles (US Pacific)' },
-  { value: 'Europe/London', labelZh: 'Europe/London (伦敦时间)', labelEn: 'Europe/London (UK)' },
-  { value: 'Europe/Berlin', labelZh: 'Europe/Berlin (中欧时间)', labelEn: 'Europe/Berlin (CET/CEST)' },
-  { value: 'Asia/Tokyo', labelZh: 'Asia/Tokyo (东京时间 UTC+9)', labelEn: 'Asia/Tokyo (JST UTC+9)' },
-  { value: 'Asia/Singapore', labelZh: 'Asia/Singapore (新加坡时间 UTC+8)', labelEn: 'Asia/Singapore (SGT UTC+8)' },
-  { value: 'Australia/Sydney', labelZh: 'Australia/Sydney (悉尼时间)', labelEn: 'Australia/Sydney (AEST/AEDT)' },
+export const DISPLAY_TIMEZONE_OPTIONS: Array<{ value: string; labelKey: I18nKey }> = [
+  { value: 'auto', labelKey: 'tz.auto' },
+  { value: 'Asia/Shanghai', labelKey: 'tz.shanghai' },
+  { value: 'UTC', labelKey: 'tz.utc' },
+  { value: 'America/New_York', labelKey: 'tz.newYork' },
+  { value: 'America/Los_Angeles', labelKey: 'tz.losAngeles' },
+  { value: 'Europe/London', labelKey: 'tz.london' },
+  { value: 'Europe/Berlin', labelKey: 'tz.berlin' },
+  { value: 'Asia/Tokyo', labelKey: 'tz.tokyo' },
+  { value: 'Asia/Singapore', labelKey: 'tz.singapore' },
+  { value: 'Australia/Sydney', labelKey: 'tz.sydney' },
 ];
 
-let currentLocale: SupportedLocale = 'zh-CN';
 let currentTimezonePref: string | null = null;
 
 export function setTimeLocale(locale: SupportedLocale): void {
-  currentLocale = locale;
+  setActiveLocale(locale);
 }
 
 export function getTimeLocale(): SupportedLocale {
-  return currentLocale;
+  return getActiveLocale();
 }
 
 export function getBrowserTimeZone(): string {
@@ -81,9 +83,9 @@ export function getDisplayTimeZone(prefOverride?: string): string {
   }
 }
 
-export function formatTimeZoneTag(tz: string, locale: SupportedLocale = currentLocale): string {
+export function formatTimeZoneTag(tz: string, locale: SupportedLocale = getTimeLocale()): string {
   if (tz === 'Asia/Shanghai') {
-    return locale === 'zh-CN' ? '北京时间' : 'Asia/Shanghai';
+    return translate('tz.tagShanghai', undefined, locale);
   }
   if (tz === 'UTC' || tz === 'Etc/UTC') return 'UTC';
   return tz;
@@ -94,10 +96,27 @@ export interface TimeFormatOptions {
   locale?: SupportedLocale;
 }
 
+function intlLocaleTag(locale: SupportedLocale): string {
+  switch (locale) {
+    case 'zh-CN':
+      return 'zh-CN';
+    case 'zh-TW':
+      return 'zh-TW';
+    case 'ja':
+      return 'ja-JP';
+    case 'ko':
+      return 'ko-KR';
+    case 'de':
+      return 'de-DE';
+    default:
+      return 'en-GB';
+  }
+}
+
 export function formatTime(seconds: number, opts?: TimeFormatOptions): string {
-  const locale = opts?.locale ?? currentLocale;
+  const locale = opts?.locale ?? getTimeLocale();
   const tz = opts?.timeZone ? getDisplayTimeZone(opts.timeZone) : getDisplayTimeZone();
-  const formatted = new Intl.DateTimeFormat(locale === 'zh-CN' ? 'zh-CN' : 'en-GB', {
+  const formatted = new Intl.DateTimeFormat(intlLocaleTag(locale), {
     timeZone: tz,
     year: 'numeric',
     month: '2-digit',
@@ -108,7 +127,8 @@ export function formatTime(seconds: number, opts?: TimeFormatOptions): string {
     hourCycle: 'h23',
   }).format(new Date(seconds * 1000));
   const tzLabel = formatTimeZoneTag(tz, locale);
-  return locale === 'zh-CN' ? `${formatted}（${tzLabel}）` : `${formatted} (${tzLabel})`;
+  const fullWidth = locale === 'zh-CN' || locale === 'zh-TW' || locale === 'ja';
+  return fullWidth ? `${formatted}（${tzLabel}）` : `${formatted} (${tzLabel})`;
 }
 
 export function formatClockInZone(seconds: number, timeZone?: string): string {
@@ -150,23 +170,21 @@ export function calendarDate(seconds: number, timezone?: string): string {
 }
 
 export function dateLabel(event: ProgressEvent, opts?: TimeFormatOptions): string {
-  const locale = opts?.locale ?? currentLocale;
+  const locale = opts?.locale ?? getTimeLocale();
   if (event.precision === 'timestamp' && typeof event.at === 'number' && Number.isFinite(event.at)) {
     return formatTime(event.at, opts);
   }
-  const sourceZoneMap: Record<string, string> =
-    locale === 'zh-CN'
-      ? { 'Asia/Taipei': 'UTC+8', 'Asia/Shanghai': '北京时间' }
-      : { 'Asia/Taipei': 'UTC+8', 'Asia/Shanghai': 'Asia/Shanghai (UTC+8)' };
-  const sourceZone = event.timezone ? sourceZoneMap[event.timezone] || event.timezone : '';
-  if (locale === 'zh-CN') {
-    return `${event.date || ''}${
-      sourceZone ? `（来源时区 ${sourceZone}，未注明时刻）` : '（未注明时刻和时区）'
-    }`;
+  const sourceZone = event.timezone
+    ? event.timezone === 'Asia/Shanghai'
+      ? formatTimeZoneTag('Asia/Shanghai', locale)
+      : event.timezone === 'Asia/Taipei'
+        ? 'UTC+8'
+        : event.timezone
+    : '';
+  if (sourceZone) {
+    return translate('time.dateOnlySource', { date: event.date || '', zone: sourceZone }, locale);
   }
-  return `${event.date || ''}${
-    sourceZone ? ` (source TZ ${sourceZone}, date-only)` : ' (date-only, TZ unspecified)'
-  }`;
+  return translate('time.dateOnlyUnknown', { date: event.date || '' }, locale);
 }
 
 export interface CountdownResult {
@@ -181,15 +199,14 @@ export function countdown(
   now: number,
   opts?: TimeFormatOptions,
 ): CountdownResult {
-  const locale = opts?.locale ?? currentLocale;
+  const locale = opts?.locale ?? getTimeLocale();
   const displayTz = opts?.timeZone ? getDisplayTimeZone(opts.timeZone) : getDisplayTimeZone();
-  const isZh = locale === 'zh-CN';
 
   if (!event) {
     return {
       state: 'unknown',
-      text: isZh ? '时间待公布' : 'TBA',
-      hint: isZh ? '补充会议日程后自动显示倒计时。' : 'Add conference milestones to show a countdown.',
+      text: translate('time.tba', undefined, locale),
+      hint: translate('time.tbaHint', undefined, locale),
       remainingSeconds: null,
     };
   }
@@ -198,10 +215,8 @@ export function countdown(
     if (remaining <= 0) {
       return {
         state: 'reached',
-        text: isZh ? '已到计划时间' : 'Reached',
-        hint: isZh
-          ? '等待最新进展；请以会议实际公布为准。'
-          : 'Planned time reached; refer to official announcements.',
+        text: translate('time.reached', undefined, locale),
+        hint: translate('time.reachedHint', undefined, locale),
         remainingSeconds: 0,
       };
     }
@@ -210,23 +225,21 @@ export function countdown(
     const minutes = Math.floor((remaining % 3600) / 60);
     const seconds = remaining % 60;
     const pad = (v: number) => String(v).padStart(2, '0');
-    const tzLabel = formatTimeZoneTag(displayTz, locale);
+    const hms = `${pad(hours)}:${pad(minutes)}:${pad(seconds)}`;
+    const tzTag = formatTimeZoneTag(displayTz, locale);
+    const tzDisplay = tzTag !== displayTz ? `${tzTag} (${displayTz})` : displayTz;
     return {
       state: 'upcoming',
-      text: isZh
-        ? `${days} 天 ${pad(hours)}:${pad(minutes)}:${pad(seconds)}`
-        : `${days}d ${pad(hours)}:${pad(minutes)}:${pad(seconds)}`,
-      hint: isZh
-        ? `时 / 分 / 秒 · ${tzLabel}（${displayTz}）`
-        : `HH:MM:SS · ${displayTz}`,
+      text: translate('time.countdownText', { days, hms }, locale),
+      hint: translate('time.countdownHint', { tz: tzDisplay }, locale),
       remainingSeconds: remaining,
     };
   }
   if (!/^\d{4}-\d{2}-\d{2}$/.test(event.date || '')) {
     return {
       state: 'unknown',
-      text: isZh ? '时间待公布' : 'TBA',
-      hint: isZh ? '补充会议日程后自动显示倒计时。' : 'Add conference milestones to show a countdown.',
+      text: translate('time.tba', undefined, locale),
+      hint: translate('time.tbaHint', undefined, locale),
       remainingSeconds: null,
     };
   }
@@ -236,27 +249,17 @@ export function countdown(
   );
   const tzLabel = formatTimeZoneTag(displayTz, locale);
   const basis = event.timezone
-    ? isZh
-      ? '按来源时区的日历日期计算'
-      : `Based on calendar date in ${event.timezone}`
-    : isZh
-      ? `未注明时区，按 ${tzLabel} 日期估算`
-      : `Timezone unspecified; estimated in ${displayTz}`;
+    ? translate('time.basisSource', { tz: event.timezone }, locale)
+    : translate('time.basisEstimated', { tz: tzLabel }, locale);
   return {
     state: days < 0 ? 'reached' : days === 0 ? 'today' : 'upcoming',
     text:
       days < 0
-        ? isZh
-          ? '已过计划日期'
-          : 'Date passed'
+        ? translate('time.datePassed', undefined, locale)
         : days === 0
-          ? isZh
-            ? '今天'
-            : 'Today'
-          : isZh
-            ? `还有 ${days} 天`
-            : `In ${days}d`,
-    hint: isZh ? `仅公布日期，不计时分秒 · ${basis}` : `Date-only milestone · ${basis}`,
+          ? translate('time.today', undefined, locale)
+          : translate('time.inDays', { days }, locale),
+    hint: translate('time.dateOnlyHint', { basis }, locale),
     remainingSeconds: days < 0 ? 0 : days * 86400,
   };
 }
@@ -276,18 +279,17 @@ export function eventState(
 }
 
 export function timeAgo(timestamp: number | null | undefined, now: number, opts?: TimeFormatOptions): string {
-  const locale = opts?.locale ?? currentLocale;
-  const isZh = locale === 'zh-CN';
-  if (!timestamp) return isZh ? '尚未成功检查' : 'Not checked yet';
+  const locale = opts?.locale ?? getTimeLocale();
+  if (!timestamp) return translate('time.notChecked', undefined, locale);
   const seconds = Math.max(0, now - timestamp);
-  if (seconds < 60) return isZh ? '刚刚' : 'Just now';
+  if (seconds < 60) return translate('time.justNow', undefined, locale);
   if (seconds < 3600) {
     const mins = Math.floor(seconds / 60);
-    return isZh ? `${mins} 分钟前` : `${mins}m ago`;
+    return translate('time.minsAgo', { count: mins }, locale);
   }
   if (seconds < 86400) {
     const hrs = Math.floor(seconds / 3600);
-    return isZh ? `${hrs} 小时前` : `${hrs}h ago`;
+    return translate('time.hrsAgo', { count: hrs }, locale);
   }
   return calendarDate(timestamp, opts?.timeZone);
 }
@@ -302,9 +304,9 @@ export function formatAverage(value: number | null | undefined): string {
   return Number(value).toFixed(2);
 }
 
-export function displayValue(value: unknown, locale: SupportedLocale = currentLocale): string {
+export function displayValue(value: unknown, locale: SupportedLocale = getTimeLocale()): string {
   if (value === null || value === undefined) return '';
-  if (typeof value === 'boolean') return locale === 'zh-CN' ? (value ? '是' : '否') : value ? 'Yes' : 'No';
+  if (typeof value === 'boolean') return translate(value ? 'common.yes' : 'common.no', undefined, locale);
   if (Array.isArray(value)) return value.map((v) => displayValue(v, locale)).join('\n');
   if (typeof value === 'object') return JSON.stringify(value, null, 2);
   return String(value);

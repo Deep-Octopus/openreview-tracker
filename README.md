@@ -59,13 +59,13 @@ Track paper reviews, multi-dimensional score trajectories, decisions, and confer
 
 Download the latest installer from **[GitHub Releases](https://github.com/yudaleng/openreview-tracker/releases/latest)**:
 
-- **macOS (Apple Silicon M1–M4)**: `*_aarch64.dmg`
+- **macOS (Apple Silicon)**: `*_aarch64.dmg`
 - **macOS (Intel)**: `*_x64.dmg`
 - **Windows (64-bit)**: `*-setup.exe` (NSIS) or `*.msi`
 
 > **macOS first launch (unsigned open-source build)**: After dragging **OpenReview Tracker.app** into `/Applications`, remove the Gatekeeper quarantine attribute once:
 > ```bash
-> xattr -cr "/Applications/OpenReview Tracker.app"
+> sudo xattr -cr "/Applications/OpenReview Tracker.app"
 > ```
 > Then launch normally—no admin password needed. Closing the window hides it to the Menu Bar while background monitoring keeps running.
 

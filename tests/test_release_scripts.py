@@ -56,7 +56,7 @@ class ExtractReleaseNotesTests(unittest.TestCase):
         changelog_path = REPO_ROOT / "CHANGELOG.md"
         self.assertTrue(changelog_path.is_file(), "CHANGELOG.md must exist at repo root")
         text = changelog_path.read_text(encoding="utf-8")
-        for tag in ("v0.1.0", "v0.1.1", "v0.1.2"):
+        for tag in ("v0.1.0", "v0.1.1", "v0.1.2", "v0.1.3"):
             sec = extract_release_notes.extract_changelog_section(text, tag)
             self.assertIsNotNone(sec, f"CHANGELOG.md should document {tag}")
             self.assertGreater(len(sec), 20)
@@ -101,6 +101,43 @@ class ExtractReleaseNotesTests(unittest.TestCase):
             upd_text = upd_out.read_text(encoding="utf-8")
             self.assertNotIn("docker pull", upd_text)
             self.assertIn("Select", upd_text)
+
+    def test_release_notes_and_docs_use_apple_silicon_and_sudo_xattr(self):
+        import re
+
+        footer = extract_release_notes.render_install_footer("yudaleng/openreview-tracker")
+        self.assertIn("macOS (Apple Silicon)", footer)
+        self.assertIn('sudo xattr -cr "/Applications/OpenReview Tracker.app"', footer)
+        self.assertNotRegex(footer, r"M1\s*[-–/]\s*M[234]")
+
+        checked_files = [
+            REPO_ROOT / "README.md",
+            REPO_ROOT / "README_zh.md",
+            REPO_ROOT / "scripts" / "extract_release_notes.py",
+            REPO_ROOT / "docs" / "deployment.md",
+            REPO_ROOT / "docs" / "deployment_zh.md",
+            REPO_ROOT / ".github" / "workflows" / "release.yml",
+        ]
+        for path in checked_files:
+            if not path.is_file():
+                continue
+            content = path.read_text(encoding="utf-8")
+            self.assertNotRegex(
+                content,
+                r"M1\s*[-–/]\s*M[234]|M1/M2/M3/M4",
+                f"{path.name} should use 'Apple Silicon' instead of M1-M4 chip ranges",
+            )
+            for match in re.finditer(r"[^\n]*xattr\s+-cr[^\n]*", content):
+                self.assertIn(
+                    'sudo xattr -cr "/Applications/OpenReview Tracker.app"',
+                    match.group(0),
+                    f"{path.name} must prefix xattr -cr with sudo",
+                )
+
+    def test_dockerfile_ui_builder_uses_buildplatform_for_multiarch(self):
+        dockerfile = (REPO_ROOT / "Dockerfile").read_text(encoding="utf-8")
+        self.assertIn("FROM --platform=$BUILDPLATFORM node:22-alpine AS ui-builder", dockerfile)
+        self.assertIn("COPY --from=ui-builder /backend/app/static/monitor ./app/static/monitor", dockerfile)
 
 
 class BuildUpdaterManifestTests(unittest.TestCase):

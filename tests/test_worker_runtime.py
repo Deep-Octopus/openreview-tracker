@@ -155,7 +155,8 @@ Path(os.environ['CALLED_LOG']).write_text(json.dumps(called))
                 env.update(PAPER_IDS="paper", STATE_DB=dbpath, FEISHU_SECRET="fixture-secret",
                            FEISHU_WEBHOOK_URL="https://open.feishu.cn/open-apis/bot/v2/hook/fixture",
                            FIXTURE_FEISHU=f"http://127.0.0.1:{server.server_port}",
-                           FIXTURE_SNAPSHOT=str(path))
+                           FIXTURE_SNAPSHOT=str(path),
+                           MONITOR_LANGUAGE="zh-CN")
 
                 def run_worker():
                     run = subprocess.run([sys.executable, "-c", RUNNER], env=env,

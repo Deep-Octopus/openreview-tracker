@@ -16,6 +16,7 @@ from urllib.parse import parse_qs, urlparse
 from urllib.request import Request, urlopen
 
 from .feishu_cards import baseline_card, decode_card, encode_card, test_card, update_cards
+from .i18n import all_localized_values, load_runtime_locale, normalize_locale, notification_copy
 from .platform_compat import (
     adjust_schedules_after_wake,
     alarm_guard,
@@ -93,14 +94,16 @@ def _fetch_for_failover(pid, creds, allow_login):
     return fetch_snapshot(pid, with_context=True, credentials=creds, allow_login=allow_login)
 
 
-def describe_change(pid, before, after):
-    lines = ["OpenReview Tracker｜论文有更新", f"论文：{pid}"]
+def describe_change(pid, before, after, *, lang=None):
+    t = notification_copy(lang)
+    lines = [t["describe_header"], t["worker_alert_paper"].format(pid=pid)]
     for nid, note in sorted(after.items()):
         old = before.get(nid)
         if old == note:
             continue
         kind = "/".join(note.get("invitations") or [note.get("invitation", "Note")])
-        lines.append(f"{'新增' if old is None else '修改'}：{kind.split('/')[-1]} ({nid})")
+        action = t["action_added"] if old is None else t["action_modified"]
+        lines.append(f"{action}{kind.split('/')[-1]} ({nid})")
         content = note.get("content", {})
         old_content = (old or {}).get("content", {})
         for key, raw in content.items():
@@ -115,13 +118,13 @@ def describe_change(pid, before, after):
         if old:
             removed = sorted(set(old_content) - set(content))
             if removed:
-                lines.append("  移除字段：" + ", ".join(removed))
+                lines.append("  " + t["removed_fields"] + ", ".join(removed))
     for nid in sorted(set(before) - set(after)):
-        lines.append(f"不再可见：{nid}（可能是删除或权限变化）")
-    # Keep below Feishu's message size limit, including Chinese UTF-8 text.
+        lines.append(t["describe_removed"].format(nid=nid))
+    # Keep below Feishu's message size limit, including multi-byte UTF-8 text.
     body = "\n".join(lines)
     if len(body) > 5000:
-        body = body[:5000] + "\n…更多内容请查看原文"
+        body = body[:5000] + t["describe_more"]
     return body + f"\nhttps://openreview.net/forum?id={pid}"
 
 
@@ -259,7 +262,12 @@ def _classify_desktop_event_kind(before, after, cards):
         return "decision"
     if has_meta:
         return "meta_review"
-    if any("评分更新" in ((c.get("header") or {}).get("title") or {}).get("content", "") for c in cards if isinstance(c, dict)):
+    score_titles = all_localized_values("title_score_update")
+    if any(
+        any(st in ((c.get("header") or {}).get("title") or {}).get("content", "") for st in score_titles)
+        for c in cards
+        if isinstance(c, dict)
+    ):
         return "score_change"
     if has_new_review:
         return "new_review"
@@ -316,7 +324,7 @@ def enqueue_messages(
     return first_oid
 
 
-def observe(db, pid, snapshot, *, silent=False):
+def observe(db, pid, snapshot, *, silent=False, lang=None):
     if pid not in snapshot or not all(isinstance(n, dict) and n.get("id") == k
                                      for k, n in snapshot.items()):
         raise ValueError("Incomplete or invalid snapshot")
@@ -337,15 +345,16 @@ def observe(db, pid, snapshot, *, silent=False):
     if row and row[0] == body:
         return {"changed": False, "notified": False, "silent_resync": False}
     schemas, venue_prefs = _score_context(db, pid, snapshot)
+    eff_lang = normalize_locale(lang) if lang else load_runtime_locale()
     with db:
         if previous_snapshot is not None:
-            cards = update_cards(pid, previous_snapshot, snapshot, schemas=schemas, venue_prefs=venue_prefs)
+            cards = update_cards(pid, previous_snapshot, snapshot, schemas=schemas, venue_prefs=venue_prefs, lang=eff_lang)
         else:
-            cards = [baseline_card(pid, snapshot, schemas=schemas, venue_prefs=venue_prefs)]
+            cards = [baseline_card(pid, snapshot, schemas=schemas, venue_prefs=venue_prefs, lang=eff_lang)]
         from .score_history import record_snapshot_score_changes
         record_snapshot_score_changes(db, pid, previous_snapshot, snapshot, schemas=schemas, venue_prefs=venue_prefs)
         # Commit snapshot and notification together. Failed sends remain in outbox.
-        encoded = [encode_card(c) for c in cards]
+        encoded = [encode_card(c, lang=eff_lang) for c in cards]
         desktop_kind = _classify_desktop_event_kind(previous_snapshot, snapshot, cards)
         enqueue_messages(
             db,
@@ -597,7 +606,7 @@ def main():
             or not url.path.startswith("/open-apis/bot/v2/hook/") or url.username or url.password):
         raise ValueError("Set FEISHU_WEBHOOK_URL to a Feishu/Lark custom robot webhook")
     if args.test_notification:
-        send_feishu(test_card())
+        send_feishu(test_card(lang=load_runtime_locale()))
         return
     ids = list(dict.fromkeys(paper_id(p) for p in os.getenv("PAPER_IDS", "").split(",") if p.strip()))
     if not ids:
@@ -763,14 +772,16 @@ def main():
                             log.warning("OpenReview check failed for %s (attempt %s): %s; endpoint=%s HTTP=%s retry_in=%ss",
                                         pid,failures[pid],error['summary'],error['endpoint'],error['http_status'] or 'unknown',delay)
                             if failures[pid] in {3, 12, 48}:
+                                alert_t = notification_copy(load_runtime_locale())
                                 tail = (
-                                    "已暂停该账号的后台登录请求以避免限流，请在管理台完成 2FA 验证后自动恢复。"
+                                    alert_t["worker_alert_mfa_tail"]
                                     if error["category"] == "mfa_required"
-                                    else "保留上次记录，持续重试。"
+                                    else alert_t["worker_alert_retry_tail"]
                                 )
                                 alert_text = (
-                                    f"OpenReview Tracker｜检查异常\n论文：{pid}\n连续 {failures[pid]} 次检查失败；"
-                                    f"原因：{error['summary']}；接口 {error['endpoint']}；HTTP {error['http_status'] or '未知'}。"
+                                    f"{alert_t['worker_alert_header']}\n"
+                                    f"{alert_t['worker_alert_paper'].format(pid=pid)}\n"
+                                    f"{alert_t['worker_alert_detail'].format(failures=failures[pid], summary=error['summary'], endpoint=error['endpoint'], status=error['http_status'] or alert_t['worker_alert_unknown'])}"
                                     f"{tail}"
                                 )
                                 with db:

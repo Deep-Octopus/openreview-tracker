@@ -8,6 +8,8 @@ from zoneinfo import ZoneInfo
 
 from cryptography.fernet import Fernet
 
+from .i18n import get_configured_locale, normalize_locale, notification_copy
+
 SHANGHAI = ZoneInfo("Asia/Shanghai")
 GRACE = 300  # A short outage may recover; old reminders must not flood the chat.
 
@@ -50,36 +52,47 @@ def identity(pid, event, target, minutes):
     return hashlib.sha256(json.dumps(raw, separators=(",", ":")).encode()).hexdigest()
 
 
-def lead_label(minutes):
+def lead_label(minutes, *, lang=None):
+    t = notification_copy(lang)
     if minutes % 1440 == 0:
-        return f"{minutes // 1440} 天"
+        return t["lead_days"].format(n=minutes // 1440)
     if minutes % 60 == 0:
-        return f"{minutes // 60} 小时"
-    return f"{minutes} 分钟"
+        return t["lead_hours"].format(n=minutes // 60)
+    return t["lead_minutes"].format(n=minutes)
 
 
-def reminder_card(pid, metadata, progress, event, target, minutes):
+def reminder_card(pid, metadata, progress, event, target, minutes, *, lang=None):
     from .feishu_cards import card, md, markdown, button
+    norm_lang = normalize_locale(lang)
+    t = notification_copy(norm_lang)
     date_only = event.get("precision") != "timestamp"
     when = datetime.fromtimestamp(target, SHANGHAI).strftime("%Y-%m-%d %H:%M")
     title = metadata.get("title") or pid
-    venue = metadata.get("venue") or progress.get("venue_id") or "会议待确认"
+    venue = metadata.get("venue") or progress.get("venue_id") or t["milestone_venue_tba"]
+    sep = "　" if norm_lang in {"zh-CN", "zh-TW", "ja"} else "  "
     elements = [
         md("**" + markdown(title, 240) + "**\n" + markdown(venue, 100)),
         {"tag": "hr"},
-        md("**当前阶段**　" + markdown(progress["label"], 100)),
-        md("**下一节点**　" + markdown(event["label"], 100)
-           + "\n**提前提醒**　" + lead_label(minutes)),
-        md(("**提醒参考时间**　" if date_only else "**节点计划时间**　") + when + "（北京时间）"),
+        md(f"**{t['milestone_stage']}**{sep}" + markdown(progress["label"], 100)),
+        md(
+            f"**{t['milestone_next']}**{sep}" + markdown(event["label"], 100)
+            + f"\n**{t['milestone_lead']}**{sep}" + lead_label(minutes, lang=norm_lang)
+        ),
+        md(
+            f"**{t['milestone_ref_time'] if date_only else t['milestone_planned_time']}**{sep}"
+            + when + t["milestone_tz_beijing"]
+        ),
     ]
     if date_only:
-        elements.append(md("会议仅公布日期 **" + markdown(event["date"])
-                           + "**，未公布具体时刻。以上时间是你设置的北京时间提醒参考，"
-                           "不是会议截止或公布时刻。"
-                           + ("\n来源时区：" + markdown(event["timezone"], 80) if event.get("timezone") else "")))
-    elements.extend([md("日程为计划安排，请以会议实际公布和 OpenReview 操作窗口为准。"),
-                     button("https://openreview.net/forum?id=" + pid, "查看论文与讨论")])
-    return card("OpenReview Tracker · 节点提醒", "orange", elements)
+        date_note = t["milestone_date_only_note"].format(date=markdown(event["date"]))
+        if event.get("timezone"):
+            date_note += t["milestone_source_tz"].format(tz=markdown(event["timezone"], 80))
+        elements.append(md(date_note))
+    elements.extend([
+        md(t["milestone_disclaimer"]),
+        button("https://openreview.net/forum?id=" + pid, t["btn_view_paper"], lang=norm_lang),
+    ])
+    return card(t["title_milestone"], "orange", elements)
 
 
 def tick(db, runtime, now):
@@ -135,7 +148,8 @@ def tick(db, runtime, now):
             elif row[3] == "skipped" and due > now:
                 db.execute("UPDATE milestone_reminders SET status='pending',expires=?,updated_at=? WHERE id=?", (expires, now, key))
             elif row[3] == "pending" and due <= now < expires:
-                body = encode_card(reminder_card(pid, metadata, progress, event, target, minutes))
+                lang = get_configured_locale(config)
+                body = encode_card(reminder_card(pid, metadata, progress, event, target, minutes, lang=lang), lang=lang)
                 oid = enqueue_messages(
                     db,
                     [body],

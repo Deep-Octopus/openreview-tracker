@@ -5,9 +5,11 @@ from datetime import datetime, timezone
 import re
 from typing import Any
 
+from .i18n import DEFAULT_LOCALE, normalize_locale
 
-_COPY = {
-    "zh": {
+
+_COPY: dict[str, dict[str, Any]] = {
+    "zh-CN": {
         "doc_subtitle": "OpenReview Rebuttal 整理包",
         "meta_heading": "论文元信息",
         "venue": "会议 / Venue",
@@ -49,6 +51,49 @@ _COPY = {
         "updated_at": "更新时间",
         "trajectory_note": "评分轨迹",
         "generated_by": "由 OpenReview Tracker 导出",
+    },
+    "zh-TW": {
+        "doc_subtitle": "OpenReview Rebuttal 整理包",
+        "meta_heading": "論文元資訊",
+        "venue": "會議 / Venue",
+        "paper_id": "Paper ID",
+        "link": "OpenReview 連結",
+        "authors": "作者",
+        "keywords": "關鍵字",
+        "tldr": "TL;DR",
+        "abstract": "摘要",
+        "scores_heading": "多維評分總覽",
+        "col_reviewer": "審稿人",
+        "col_primary": "主評分",
+        "col_confidence": "置信度",
+        "col_replies": "作者回覆",
+        "avg_heading": "官方評審均分彙總",
+        "no_scores": "尚無正式數值評分。",
+        "decision_heading": "錄用決定與元評審（Meta-Review / Decision）",
+        "reviews_heading": "審稿意見與討論執行緒",
+        "no_reviews": "尚無可見的審稿意見。",
+        "general_heading": "全域討論 / 其他意見",
+        "checklist_heading": "Rebuttal 核對清單範本",
+        "checklist_common": "共性核心問題（所有審稿人共同關注）",
+        "checklist_common_items": [
+            "補充關鍵消融實驗 / 基線比較結果",
+            "釐清核心方法動機與理論／實驗邊界",
+            "修正正文與附錄中的公式、圖表與筆誤",
+        ],
+        "checklist_per_reviewer": "逐審稿人回應清單",
+        "checklist_item_tpl": "**{reviewer}**（目前評分：{score}）：回應主要弱點與提問，確認是否需補充實驗",
+        "checklist_revision": "正文修訂與提交前檢查",
+        "checklist_revision_items": [
+            "整理通用回應（Global Response）並凸顯核心新增實驗",
+            "在修訂版 PDF 中以醒目顏色標註修改內容",
+            "核對匿名性規定與字數／頁數限制",
+        ],
+        "author_reply": "作者回覆",
+        "comment": "討論回覆",
+        "ai_review_tag": "AI Review",
+        "updated_at": "更新時間",
+        "trajectory_note": "評分軌跡",
+        "generated_by": "由 OpenReview Tracker 匯出",
     },
     "en": {
         "doc_subtitle": "OpenReview Rebuttal Packet",
@@ -93,6 +138,135 @@ _COPY = {
         "trajectory_note": "Trajectory",
         "generated_by": "Exported by OpenReview Tracker",
     },
+    "ja": {
+        "doc_subtitle": "OpenReview リバッタル整理パック",
+        "meta_heading": "論文メタ情報",
+        "venue": "会議 / Venue",
+        "paper_id": "Paper ID",
+        "link": "OpenReview リンク",
+        "authors": "著者",
+        "keywords": "キーワード",
+        "tldr": "TL;DR",
+        "abstract": "要旨",
+        "scores_heading": "多次元スコア一覧",
+        "col_reviewer": "査読者",
+        "col_primary": "主要スコア",
+        "col_confidence": "信頼度",
+        "col_replies": "著者回答",
+        "avg_heading": "公式査読の平均スコア",
+        "no_scores": "数値の公式査読スコアはまだありません。",
+        "decision_heading": "採択決定・メタレビュー概要",
+        "reviews_heading": "査読コメントとディスカッション",
+        "no_reviews": "閲覧可能な査読コメントはまだありません。",
+        "general_heading": "全体ディスカッション・その他",
+        "checklist_heading": "リバッタル・チェックリスト",
+        "checklist_common": "共通の主要課題（複数査読者からの指摘）",
+        "checklist_common_items": [
+            "主要なアブレーション実験およびベースライン比較を追加する",
+            "手法の動機・前提条件・理論および実験上の適用範囲を明確化する",
+            "本文および付録の数式・図表・誤植を修正する",
+        ],
+        "checklist_per_reviewer": "査読者ごとの対応項目",
+        "checklist_item_tpl": "**{reviewer}**（現在のスコア：{score}）：主な弱点と質問へ回答し、追加実験の要否を確認する",
+        "checklist_revision": "原稿改訂・提出前チェック",
+        "checklist_revision_items": [
+            "全体回答（Global Response）を作成し主要な追加実験を強調する",
+            "改訂版 PDF の変更箇所を分かりやすくハイライトする",
+            "匿名化要件および文字数・ページ数制限を確認する",
+        ],
+        "author_reply": "著者回答",
+        "comment": "コメント",
+        "ai_review_tag": "AI Review",
+        "updated_at": "更新日時",
+        "trajectory_note": "スコア推移",
+        "generated_by": "OpenReview Tracker によりエクスポート",
+    },
+    "ko": {
+        "doc_subtitle": "OpenReview 리버털 정리 패키지",
+        "meta_heading": "논문 메타정보",
+        "venue": "학회 / Venue",
+        "paper_id": "Paper ID",
+        "link": "OpenReview 링크",
+        "authors": "저자",
+        "keywords": "키워드",
+        "tldr": "TL;DR",
+        "abstract": "초록",
+        "scores_heading": "다차원 점수 요약",
+        "col_reviewer": "리뷰어",
+        "col_primary": "주요 점수",
+        "col_confidence": "신뢰도",
+        "col_replies": "저자 답변",
+        "avg_heading": "공식 리뷰 평균 점수",
+        "no_scores": "아직 숫자 공식 리뷰 점수가 없습니다.",
+        "decision_heading": "채택 결정 및 메타 리뷰 요약",
+        "reviews_heading": "리뷰 및 토론 스레드",
+        "no_reviews": "아직 표시 가능한 리뷰가 없습니다.",
+        "general_heading": "전체 토론 / 기타 의견",
+        "checklist_heading": "리버털 체크리스트 템플릿",
+        "checklist_common": "공통 핵심 쟁점 (여러 리뷰어의 공통 지적)",
+        "checklist_common_items": [
+            "핵심 절제 실험(Ablation) 및 누락된 베이스라인 비교 추가",
+            "핵심 방법론의 동기, 가정 및 이론·실험적 경계 명확화",
+            "본문 및 부록의 수식, 그림, 표 및 오탈자 수정",
+        ],
+        "checklist_per_reviewer": "리뷰어별 대응 항목",
+        "checklist_item_tpl": "**{reviewer}** (현재 점수: {score}): 주요 약점 및 질문에 답변하고 추가 실험 필요 여부 확인",
+        "checklist_revision": "원고 수정 및 제출 전 점검",
+        "checklist_revision_items": [
+            "핵심 신규 실험 결과를 강조한 공통 답변(Global Response) 작성",
+            "개정판 PDF에서 수정된 내용을 눈에 띄게 표시",
+            "익명성 규정 및 글자 수·페이지 제한 확인",
+        ],
+        "author_reply": "저자 답변",
+        "comment": "댓글",
+        "ai_review_tag": "AI Review",
+        "updated_at": "업데이트",
+        "trajectory_note": "점수 추이",
+        "generated_by": "OpenReview Tracker에서 내보냄",
+    },
+    "de": {
+        "doc_subtitle": "OpenReview Rebuttal-Paket",
+        "meta_heading": "Metadaten der Einreichung",
+        "venue": "Konferenz / Venue",
+        "paper_id": "Paper ID",
+        "link": "OpenReview-Link",
+        "authors": "Autoren",
+        "keywords": "Schlüsselwörter",
+        "tldr": "TL;DR",
+        "abstract": "Kurzfassung",
+        "scores_heading": "Mehrdimensionale Bewertungsübersicht",
+        "col_reviewer": "Gutachter",
+        "col_primary": "Hauptbewertung",
+        "col_confidence": "Konfidenz",
+        "col_replies": "Autorenantworten",
+        "avg_heading": "Durchschnitt offizieller Gutachten",
+        "no_scores": "Noch keine numerischen offiziellen Bewertungen vorhanden.",
+        "decision_heading": "Entscheidung & Meta-Review",
+        "reviews_heading": "Gutachten & Diskussionsverläufe",
+        "no_reviews": "Noch keine sichtbaren Gutachten vorhanden.",
+        "general_heading": "Allgemeine Diskussion",
+        "checklist_heading": "Rebuttal-Checkliste",
+        "checklist_common": "Übergreifende Kernpunkte (mehrere Gutachter)",
+        "checklist_common_items": [
+            "Wichtige Ablationsstudien und fehlende Baseline-Vergleiche ergänzen",
+            "Kernmotivation, Annahmen und theoretische/experimentelle Grenzen klären",
+            "Notation, Abbildungen, Tabellen und Tippfehler in Haupttext & Anhang korrigieren",
+        ],
+        "checklist_per_reviewer": "Maßnahmen je Gutachter",
+        "checklist_item_tpl": "**{reviewer}** (Aktuelle Bewertung: {score}): Wesentliche Schwächen und Fragen beantworten; Zusatzexperimente prüfen",
+        "checklist_revision": "Überarbeitung & Einreichungsprüfung",
+        "checklist_revision_items": [
+            "Prägnante Global Response mit den wichtigsten neuen Ergebnissen verfassen",
+            "Änderungen im aktualisierten PDF deutlich farblich markieren",
+            "Anonymitätsvorgaben sowie Zeichen- und Seitenlimits prüfen",
+        ],
+        "author_reply": "Autorenantwort",
+        "comment": "Kommentar",
+        "ai_review_tag": "AI Review",
+        "updated_at": "Aktualisiert",
+        "trajectory_note": "Verlauf",
+        "generated_by": "Exportiert mit OpenReview Tracker",
+    },
 }
 
 
@@ -114,11 +288,12 @@ def _fmt_ts(ts: float | None) -> str:
 
 
 def _field_label(field: dict[str, Any], norm_lang: str) -> str:
-    if norm_lang == "en":
-        key = str(field.get("key") or "").strip()
-        if key:
-            return key.replace("_", " ").strip().title()
-    return str(field.get("label") or field.get("key") or "")
+    if norm_lang == "zh-CN":
+        return str(field.get("label") or field.get("key") or "")
+    key = str(field.get("key") or "").strip()
+    if key:
+        return key.replace("_", " ").strip().title()
+    return str(field.get("label") or "")
 
 
 def _fmt_field_value(value: Any) -> str:
@@ -140,13 +315,13 @@ def _trajectory_text(trajectories: dict[str, Any], review_id: str, field: str) -
 def safe_export_filename(paper_id: str, title: str, lang: str) -> str:
     slug = re.sub(r"[^A-Za-z0-9_-]+", "-", str(title or "").strip()).strip("-")[:48]
     pid_clean = re.sub(r"[^A-Za-z0-9_-]+", "", str(paper_id or "paper")) or "paper"
-    suffix = "zh" if lang == "zh" else "en"
+    suffix = normalize_locale(lang)
     return f"rebuttal-{pid_clean}-{slug}-{suffix}.md" if slug else f"rebuttal-{pid_clean}-{suffix}.md"
 
 
-def build_rebuttal_markdown(details: dict[str, Any], *, lang: str = "zh") -> dict[str, str]:
-    """Render a complete, LLM-ready structured Rebuttal Markdown package."""
-    norm_lang = "en" if str(lang or "zh").strip().lower().startswith("en") else "zh"
+def build_rebuttal_markdown(details: dict[str, Any], *, lang: str | None = DEFAULT_LOCALE) -> dict[str, str]:
+    """Render a complete, LLM-ready structured Rebuttal Markdown package in any of the 6 locales."""
+    norm_lang = normalize_locale(lang)
     t = _COPY[norm_lang]
 
     paper = details.get("paper") or {}

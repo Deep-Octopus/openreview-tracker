@@ -198,11 +198,12 @@ class ScoreHistoryAndExportApiTests(unittest.TestCase):
         self.assertEqual(details["score_trajectories"]["R1"]["soundness"]["values"], [3.0, 4.0])
 
     def test_export_rebuttal_markdown_zh_en_and_download_header(self):
-        # Chinese JSON export
+        # Legacy "zh" maps transparently to "zh-CN"
         r_zh = self.client.get("/api/monitors/P1/export?format=markdown&lang=zh")
         self.assertEqual(r_zh.status_code, 200)
         data_zh = r_zh.json()
-        self.assertTrue(data_zh["filename"].endswith("-zh.md"))
+        self.assertEqual(data_zh["lang"], "zh-CN")
+        self.assertTrue(data_zh["filename"].endswith("-zh-CN.md"))
         md_zh = data_zh["markdown"]
         for expected in (
             "# Universal OpenReview Monitoring",

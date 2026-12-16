@@ -68,7 +68,7 @@ class CardTests(unittest.TestCase):
     def test_added_removed_nonnumeric_and_missing_score_changes(self):
         old = snapshot(review('A', 0), review('B', 'Accept'), review('removed', 4), review('empty'))
         new = snapshot(review('A'), review('B', 'Reject'), review('added', 8), review('empty', 3))
-        text = serialized(c.update_cards('paper', old, new))
+        text = serialized(c.update_cards('paper', old, new, lang='zh-CN'))
         for expected in ('0 → 未提供', 'Accept → Reject', '新增评审', '新增评分', '评审不再可见', '未提供 → 3'):
             self.assertIn(expected, text)
         # Scale changes retain raw values but must not claim an arithmetic improvement.
@@ -82,7 +82,7 @@ class CardTests(unittest.TestCase):
         new = copy.deepcopy(old)
         new['unknown']['content'] = {'rating': 6}
         new['response'] = {'id': 'response', 'invitations': ['Venue/-/Rebuttal'], 'content': {'rebuttal': 'Author response'}}
-        text = serialized(c.update_cards('paper', old, new))
+        text = serialized(c.update_cards('paper', old, new, lang='zh-CN'))
         for expected in ('4 → 6', 'old\\_field', 'Author response', '作者回复'):
             self.assertIn(expected, text.replace('\\\\', '\\'))
         self.assertEqual(c.update_cards('paper', old, new)[0]['header']['template'], 'blue')
@@ -116,7 +116,8 @@ class CardTests(unittest.TestCase):
         alert = c.decode_card('OpenReview Tracker｜检查异常\n请检查网络')
         self.assertEqual(alert['header']['template'], 'red')
         self.assertEqual(c.baseline_card('paper', snapshot())['schema'], '2.0')
-        self.assertIn('不代表真实论文', serialized(c.test_card()))
+        self.assertIn('不代表真实论文', serialized(c.test_card(lang='zh-CN')))
+        self.assertIn('does not reflect an actual paper change', serialized(c.test_card()))
         self.assertIn('OpenReview Tracker', serialized(c.test_card()))
 
     def test_rapid_changes_survive_restart_as_distinct_immutable_transitions(self):

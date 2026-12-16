@@ -1,8 +1,10 @@
 // @vitest-environment jsdom
-import { act } from 'react';
+import { act, useState } from 'react';
 import { createRoot, type Root } from 'react-dom/client';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import { Modal } from '../../components/Modal';
 import { Select } from '../../components/Select';
+import { I18nProvider } from '../../i18n';
 
 (globalThis as unknown as { IS_REACT_ACT_ENVIRONMENT: boolean }).IS_REACT_ACT_ENVIRONMENT = true;
 
@@ -21,9 +23,10 @@ describe('Custom Select component', () => {
       root.unmount();
     });
     container.remove();
+    vi.restoreAllMocks();
   });
 
-  it('opens a portal listbox, displays selected option, and commits selection on click', () => {
+  it('opens a portal listbox, displays selected option, and commits selection on left click', () => {
     const onChange = vi.fn();
     act(() => {
       root.render(
@@ -59,9 +62,16 @@ describe('Custom Select component', () => {
     expect(options[0].getAttribute('aria-selected')).toBe('true');
     expect(options[2].getAttribute('aria-disabled')).toBe('true');
 
-    // Click second option (mousedown commits in Select)
+    // Right-click mousedown must not commit selection
     act(() => {
-      options[1].dispatchEvent(new MouseEvent('mousedown', { bubbles: true, cancelable: true }));
+      options[1].dispatchEvent(new MouseEvent('mousedown', { button: 2, bubbles: true, cancelable: true }));
+    });
+    expect(onChange).not.toHaveBeenCalled();
+
+    // Standard left click commits selection and closes listbox
+    act(() => {
+      options[1].dispatchEvent(new MouseEvent('mousedown', { button: 0, bubbles: true, cancelable: true }));
+      options[1].click();
     });
     expect(onChange).toHaveBeenCalledWith('slack');
     expect(document.body.querySelector('[role="listbox"]')).toBeNull();
@@ -113,5 +123,116 @@ describe('Custom Select component', () => {
     });
     expect(trigger.getAttribute('aria-expanded')).toBe('false');
     expect(onChange).not.toHaveBeenCalled();
+  });
+
+  it('portals listbox inside enclosing modal <dialog> so options remain interactive and never inert', () => {
+    const onModalClose = vi.fn();
+
+    function ModalSelectHarness() {
+      const [channelType, setChannelType] = useState('feishu');
+      return (
+        <I18nProvider>
+          <Modal open title="Add Notification Channel" onClose={onModalClose}>
+            <Select
+              id="modal-channel-select"
+              value={channelType}
+              onChange={setChannelType}
+              options={[
+                { value: 'feishu', label: '飞书 / Lark 机器人' },
+                { value: 'email', label: 'Email (SMTP)' },
+                { value: 'telegram', label: 'Telegram Bot' },
+                { value: 'bark', label: 'Bark (iOS 推送)' },
+              ]}
+            />
+            {channelType === 'email' && <input id="smtp-host-input" placeholder="smtp.gmail.com" />}
+          </Modal>
+        </I18nProvider>
+      );
+    }
+
+    act(() => {
+      root.render(<ModalSelectHarness />);
+    });
+
+    const dialog = document.querySelector('dialog.ui-dialog') as HTMLDialogElement;
+    expect(dialog).toBeTruthy();
+
+    const trigger = document.getElementById('modal-channel-select') as HTMLButtonElement;
+    act(() => {
+      trigger.click();
+    });
+
+    const listbox = dialog.querySelector('[role="listbox"]');
+    expect(listbox).toBeTruthy();
+    // Regression guard: listbox MUST be portaled inside <dialog>, never as an inert sibling on document.body
+    expect(listbox!.parentElement).toBe(dialog);
+
+    // Pressing Escape closes the Select dropdown without closing the Modal
+    act(() => {
+      document.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape', bubbles: true, cancelable: true }));
+    });
+    expect(dialog.querySelector('[role="listbox"]')).toBeNull();
+    expect(onModalClose).not.toHaveBeenCalled();
+
+    // Re-open and click Email (SMTP) -> updates form inside Modal without closing Modal
+    act(() => {
+      trigger.click();
+    });
+    const emailOpt = Array.from(dialog.querySelectorAll<HTMLElement>('[role="option"]')).find((el) =>
+      el.textContent?.includes('Email (SMTP)'),
+    );
+    expect(emailOpt).toBeTruthy();
+    act(() => {
+      emailOpt!.click();
+    });
+
+    expect(trigger.textContent).toContain('Email (SMTP)');
+    expect(document.getElementById('smtp-host-input')).toBeTruthy();
+    expect(onModalClose).not.toHaveBeenCalled();
+  });
+
+  it('flips dropdown upward when trigger is near the bottom of the viewport', () => {
+    const origInnerHeight = window.innerHeight;
+    Object.defineProperty(window, 'innerHeight', { configurable: true, value: 600 });
+
+    act(() => {
+      root.render(
+        <Select
+          id="edge-select"
+          value="a"
+          onChange={() => {}}
+          options={[
+            { value: 'a', label: 'Option A' },
+            { value: 'b', label: 'Option B' },
+            { value: 'c', label: 'Option C' },
+            { value: 'd', label: 'Option D' },
+            { value: 'e', label: 'Option E' },
+          ]}
+        />,
+      );
+    });
+
+    const trigger = document.getElementById('edge-select') as HTMLButtonElement;
+    vi.spyOn(trigger, 'getBoundingClientRect').mockReturnValue({
+      top: 540,
+      bottom: 580,
+      left: 40,
+      right: 260,
+      width: 220,
+      height: 40,
+      x: 40,
+      y: 540,
+      toJSON: () => ({}),
+    });
+
+    act(() => {
+      trigger.click();
+    });
+
+    const listbox = document.body.querySelector('[role="listbox"]') as HTMLElement;
+    expect(listbox).toBeTruthy();
+    expect(listbox.className).toContain('orm-select-menu--top');
+
+    Object.defineProperty(window, 'innerHeight', { configurable: true, value: origInnerHeight });
   });
 });

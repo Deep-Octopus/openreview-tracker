@@ -1,4 +1,4 @@
-import React, { useEffect, useId, useRef } from 'react';
+import React, { useEffect, useId, useLayoutEffect, useRef, useState } from 'react';
 import { X } from 'lucide-react';
 import { useI18n } from '../i18n';
 
@@ -12,6 +12,13 @@ interface ModalProps {
   dismissible?: boolean;
   children: React.ReactNode;
   footer?: React.ReactNode;
+}
+
+function prefersReducedMotion(): boolean {
+  if (typeof window === 'undefined' || typeof window.matchMedia !== 'function') {
+    return false;
+  }
+  return window.matchMedia('(prefers-reduced-motion: reduce)').matches;
 }
 
 export function Modal({
@@ -28,23 +35,84 @@ export function Modal({
   const { t } = useI18n();
   const dialogRef = useRef<HTMLDialogElement | null>(null);
   const titleId = useId();
+  const [rendered, setRendered] = useState(open);
 
-  useEffect(() => {
+  if (open && !rendered) {
+    setRendered(true);
+  }
+
+  useLayoutEffect(() => {
     const dialog = dialogRef.current;
     if (!dialog) return;
+
     if (open) {
+      dialog.removeAttribute('data-closing');
       if (!dialog.open) {
-        dialog.showModal();
+        if (typeof dialog.showModal === 'function') {
+          dialog.showModal();
+        } else {
+          dialog.setAttribute('open', '');
+        }
       }
-    } else if (dialog.open) {
-      dialog.returnValue = '';
-      dialog.close();
+      return;
     }
-  }, [open]);
+
+    if (!rendered) return;
+
+    if (!dialog.open || prefersReducedMotion() || typeof dialog.getAnimations !== 'function') {
+      dialog.removeAttribute('data-closing');
+      if (dialog.open) {
+        dialog.returnValue = '';
+        if (typeof dialog.close === 'function') {
+          dialog.close();
+        } else {
+          dialog.removeAttribute('open');
+        }
+      }
+      setRendered(false);
+      return;
+    }
+
+    let cancelled = false;
+    dialog.setAttribute('data-closing', '');
+    // Flush style so CSS exit transitions register with getAnimations().
+    void dialog.offsetWidth;
+    const animations = dialog.getAnimations({ subtree: false });
+
+    const finishClose = () => {
+      if (cancelled) return;
+      dialog.removeAttribute('data-closing');
+      if (dialog.open) {
+        dialog.returnValue = '';
+        if (typeof dialog.close === 'function') {
+          dialog.close();
+        } else {
+          dialog.removeAttribute('open');
+        }
+      }
+      setRendered(false);
+    };
+
+    if (animations.length === 0) {
+      finishClose();
+      return;
+    }
+
+    const timer = window.setTimeout(finishClose, 260);
+    void Promise.allSettled(animations.map((a) => a.finished)).then(() => {
+      window.clearTimeout(timer);
+      finishClose();
+    });
+
+    return () => {
+      cancelled = true;
+      window.clearTimeout(timer);
+    };
+  }, [open, rendered]);
 
   useEffect(() => {
     const dialog = dialogRef.current;
-    if (!dialog) return;
+    if (!dialog || !rendered) return;
 
     const handleClose = () => {
       dialog.returnValue = '';
@@ -52,19 +120,26 @@ export function Modal({
     };
 
     const handleCancel = (event: Event) => {
-      if (!dismissible) {
+      if (!dismissible || dialog.querySelector('.orm-select-menu')) {
         event.preventDefault();
+        return;
       }
+      event.preventDefault();
+      onClose();
     };
 
     dialog.addEventListener('close', handleClose);
     dialog.addEventListener('cancel', handleCancel);
 
-    // Fallback for browsers without native <dialog closedby="any"> support (e.g. Safari)
+    // Fallback for browsers without native <dialog closedby="any"> support (e.g. Safari / WKWebView)
     let cleanupLightDismiss: (() => void) | undefined;
     if (dismissible && !('closedBy' in HTMLDialogElement.prototype)) {
       let pressedOutside = false;
       const outside = (e: PointerEvent) => {
+        const target = e.target;
+        if (target instanceof Element && target.closest('[popover], .orm-select-menu')) {
+          return false;
+        }
         const r = dialog.getBoundingClientRect();
         return e.clientX < r.left || e.clientX > r.right || e.clientY < r.top || e.clientY > r.bottom;
       };
@@ -72,8 +147,8 @@ export function Modal({
         pressedOutside = outside(e);
       };
       const onUp = (e: PointerEvent) => {
-        if (pressedOutside && outside(e) && dialog.open) {
-          dialog.close();
+        if (pressedOutside && outside(e) && dialog.open && !dialog.hasAttribute('data-closing')) {
+          onClose();
         }
         pressedOutside = false;
       };
@@ -90,9 +165,9 @@ export function Modal({
       dialog.removeEventListener('cancel', handleCancel);
       cleanupLightDismiss?.();
     };
-  }, [open, onClose, dismissible]);
+  }, [open, rendered, onClose, dismissible]);
 
-  if (!open) return null;
+  if (!rendered) return null;
 
   return (
     <dialog

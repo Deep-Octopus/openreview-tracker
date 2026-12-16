@@ -105,7 +105,7 @@ export function Select({
 
     const openUp = spaceBelow < Math.min(desiredHeight, 200) && spaceAbove > spaceBelow;
     const availableHeight = openUp ? spaceAbove : spaceBelow;
-    const maxHeight = Math.max(110, Math.min(288, availableHeight));
+    const maxHeight = Math.max(Math.min(88, availableHeight), Math.min(288, availableHeight));
     const minWidth = Math.min(Math.max(rect.width, 160), vw - margin * 2);
     const maxWidth = Math.min(Math.max(rect.width, 360), vw - margin * 2);
     const left = Math.min(Math.max(margin, rect.left), Math.max(margin, vw - minWidth - margin));
@@ -190,7 +190,7 @@ export function Select({
 
   useEffect(() => {
     if (!open) return;
-    const onPointerDown = (ev: MouseEvent) => {
+    const onPointerDown = (ev: Event) => {
       const target = ev.target as Node | null;
       if (!target) return;
       if (triggerRef.current?.contains(target) || menuRef.current?.contains(target)) {
@@ -198,14 +198,31 @@ export function Select({
       }
       closeMenu(false);
     };
-    const onReposition = () => computePosition();
+    const onEscape = (ev: KeyboardEvent) => {
+      if (ev.key !== 'Escape') return;
+      ev.preventDefault();
+      ev.stopPropagation();
+      closeMenu(true);
+    };
+    const onScroll = (ev: Event) => {
+      const target = ev.target as Node | null;
+      if (target && menuRef.current?.contains(target)) {
+        return;
+      }
+      computePosition();
+    };
+    const onResize = () => computePosition();
+    document.addEventListener('pointerdown', onPointerDown, true);
     document.addEventListener('mousedown', onPointerDown, true);
-    window.addEventListener('resize', onReposition);
-    window.addEventListener('scroll', onReposition, true);
+    document.addEventListener('keydown', onEscape, true);
+    window.addEventListener('resize', onResize);
+    window.addEventListener('scroll', onScroll, true);
     return () => {
+      document.removeEventListener('pointerdown', onPointerDown, true);
       document.removeEventListener('mousedown', onPointerDown, true);
-      window.removeEventListener('resize', onReposition);
-      window.removeEventListener('scroll', onReposition, true);
+      document.removeEventListener('keydown', onEscape, true);
+      window.removeEventListener('resize', onResize);
+      window.removeEventListener('scroll', onScroll, true);
     };
   }, [open, closeMenu, computePosition]);
 
@@ -343,7 +360,9 @@ export function Select({
                 maxHeight: menuPos.maxHeight,
               }}
               onPointerDown={(ev) => ev.stopPropagation()}
+              onPointerUp={(ev) => ev.stopPropagation()}
               onMouseDown={(ev) => ev.stopPropagation()}
+              onClick={(ev) => ev.stopPropagation()}
             >
               {options.map((opt, idx) => {
                 const isSelected = opt.value === value;
@@ -363,7 +382,12 @@ export function Select({
                       if (!opt.disabled) setActiveIndex(idx);
                     }}
                     onMouseDown={(ev) => {
-                      ev.preventDefault();
+                      if (ev.button === 0) {
+                        ev.preventDefault();
+                      }
+                    }}
+                    onClick={(ev) => {
+                      ev.stopPropagation();
                       commitSelection(opt);
                     }}
                   >
@@ -385,7 +409,7 @@ export function Select({
                 );
               })}
             </div>,
-            document.body,
+            portalTarget,
           )
         : null}
     </div>

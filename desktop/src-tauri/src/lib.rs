@@ -448,6 +448,7 @@ fn toggle_tray_popover(app: &AppHandle, shared: &Arc<Mutex<DesktopState>>, rect:
         let _ = popover.set_position(Position::Physical(PhysicalPosition::new(x, y)));
     }
 
+    let _ = popover.unminimize();
     let _ = popover.show();
     let _ = popover.set_focus();
     let _ = popover.eval("window.dispatchEvent(new CustomEvent('orm-tray-open'))");
@@ -481,8 +482,8 @@ fn show_main_window(
         let _ = app.set_activation_policy(tauri::ActivationPolicy::Regular);
     }
     if let Some(window) = app.get_webview_window(MAIN_LABEL) {
-        let _ = window.show();
         let _ = window.unminimize();
+        let _ = window.show();
         let _ = window.set_focus();
         if let Some(clean_route) = sanitize_route(route) {
             if let Ok(route_json) = serde_json::to_string(&clean_route) {
@@ -1149,6 +1150,10 @@ fn open_external_url(url: String) -> Result<(), String> {
     Ok(())
 }
 
+fn app_context() -> tauri::Context<Wry> {
+    tauri::generate_context!()
+}
+
 #[cfg_attr(mobile, tauri::mobile_entry_point)]
 pub fn run() {
     let labels = detect_labels();
@@ -1344,7 +1349,7 @@ pub fn run() {
 
             Ok(())
         })
-        .build(tauri::generate_context!())
+        .build(app_context())
         .expect("error while building OpenReview Tracker desktop app");
 
     app.run(move |app_handle, event| match event {
@@ -1545,5 +1550,130 @@ mod tests {
         assert!(args.contains(&"--desktop-mode".to_string()));
         assert!(args.contains(&"--data-dir".to_string()));
         assert!(args.contains(&"/tmp/orm-data".to_string()));
+    }
+
+    #[test]
+    fn acl_allows_all_desktop_commands_on_loopback_and_denies_external_origins() {
+        use tauri::ipc::Origin;
+
+        let mut context = app_context();
+        let authority = context.runtime_authority_mut();
+
+        let app_commands = [
+            "open_main_window",
+            "hide_tray_popover",
+            "quit_app",
+            "get_desktop_info",
+            "set_autostart",
+            "check_for_updates",
+            "install_update",
+            "open_external_url",
+        ];
+        let plugin_commands = [
+            "plugin:window|show",
+            "plugin:window|hide",
+            "plugin:window|unminimize",
+            "plugin:window|set_focus",
+            "plugin:autostart|enable",
+            "plugin:autostart|disable",
+            "plugin:autostart|is_enabled",
+            "plugin:notification|notify",
+            "plugin:updater|check",
+        ];
+
+        let allowed_origins = [
+            Origin::Local,
+            Origin::Remote {
+                url: Url::parse("http://127.0.0.1:18432/").unwrap(),
+            },
+            Origin::Remote {
+                url: Url::parse("http://127.0.0.1:18432/?desktop_token=abc").unwrap(),
+            },
+            Origin::Remote {
+                url: Url::parse("http://127.0.0.1:18432/tray").unwrap(),
+            },
+            Origin::Remote {
+                url: Url::parse("http://127.0.0.1:18432/tray?desktop_token=abc").unwrap(),
+            },
+            Origin::Remote {
+                url: Url::parse("http://127.0.0.1:18432/papers/abc123").unwrap(),
+            },
+            Origin::Remote {
+                url: Url::parse("http://127.0.0.1:18432/settings?tab=runtime").unwrap(),
+            },
+            Origin::Remote {
+                url: Url::parse("http://localhost:18432/").unwrap(),
+            },
+            Origin::Remote {
+                url: Url::parse("http://localhost:18432/tray").unwrap(),
+            },
+        ];
+
+        for window_label in [MAIN_LABEL, POPOVER_LABEL] {
+            for origin in &allowed_origins {
+                for cmd in app_commands.iter().chain(plugin_commands.iter()) {
+                    assert!(
+                        authority
+                            .resolve_access(cmd, window_label, window_label, origin)
+                            .is_some(),
+                        "expected ACL to allow '{}' on window '{}' from origin '{}'",
+                        cmd,
+                        window_label,
+                        origin
+                    );
+                }
+            }
+        }
+
+        // Security boundary: external origins and untrusted windows must NEVER be allowed.
+        let denied_origins = [
+            Origin::Remote {
+                url: Url::parse("https://evil.example.com/").unwrap(),
+            },
+            Origin::Remote {
+                url: Url::parse("https://127.0.0.1:18432/").unwrap(),
+            },
+            Origin::Remote {
+                url: Url::parse("http://127.0.0.1.evil.example.com/").unwrap(),
+            },
+            Origin::Remote {
+                url: Url::parse("http://evil.example.com/127.0.0.1:18432/").unwrap(),
+            },
+            Origin::Remote {
+                url: Url::parse("http://127.0.0.1@evil.example.com/").unwrap(),
+            },
+            Origin::Remote {
+                url: Url::parse("http://192.168.1.10:18432/").unwrap(),
+            },
+        ];
+
+        for window_label in [MAIN_LABEL, POPOVER_LABEL] {
+            for origin in &denied_origins {
+                for cmd in app_commands.iter().chain(plugin_commands.iter()) {
+                    assert!(
+                        authority
+                            .resolve_access(cmd, window_label, window_label, origin)
+                            .is_none(),
+                        "expected ACL to DENY '{}' on window '{}' from untrusted origin '{}'",
+                        cmd,
+                        window_label,
+                        origin
+                    );
+                }
+            }
+        }
+
+        let loopback = Origin::Remote {
+            url: Url::parse("http://127.0.0.1:18432/").unwrap(),
+        };
+        for cmd in &app_commands {
+            assert!(
+                authority
+                    .resolve_access(cmd, "untrusted-window", "untrusted-window", &loopback)
+                    .is_none(),
+                "expected ACL to DENY '{}' on unknown window label",
+                cmd
+            );
+        }
     }
 }

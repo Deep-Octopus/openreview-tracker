@@ -32,7 +32,8 @@
         "alwaysOnTop": true,
         "skipTaskbar": true,
         "visible": false,
-        "shadow": false
+        "shadow": false,
+        "acceptFirstMouse": true
       }
     ],
     "security": {

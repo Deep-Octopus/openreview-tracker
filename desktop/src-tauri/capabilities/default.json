@@ -3,8 +3,9 @@
   "identifier": "default",
   "description": "Minimal permissions for OpenReview Tracker desktop shell and tray popover",
   "windows": ["main", "tray-popover"],
+  "local": true,
   "remote": {
-    "urls": ["http://127.0.0.1:*/*", "http://localhost:*/*"]
+    "urls": ["http://127.0.0.1:*", "http://localhost:*"]
   },
   "permissions": [
     "core:default",
@@ -15,6 +16,14 @@
     "core:window:allow-set-size",
     "notification:default",
     "autostart:default",
-    "updater:default"
+    "updater:default",
+    "allow-open-main-window",
+    "allow-hide-tray-popover",
+    "allow-quit-app",
+    "allow-get-desktop-info",
+    "allow-set-autostart",
+    "allow-check-for-updates",
+    "allow-install-update",
+    "allow-open-external-url"
   ]
 }

@@ -33,6 +33,41 @@ export class ApiError extends Error {
 type UnauthorizedHandler = () => void;
 let onUnauthorized: UnauthorizedHandler | null = null;
 
+const DESKTOP_TOKEN_STORAGE_KEY = 'orm.desktop_token';
+let desktopTokenCache: string | null = null;
+
+export function setDesktopToken(token: string | null) {
+  const cleaned = token?.trim() || null;
+  desktopTokenCache = cleaned;
+  try {
+    if (typeof window !== 'undefined' && window.sessionStorage) {
+      if (cleaned) {
+        window.sessionStorage.setItem(DESKTOP_TOKEN_STORAGE_KEY, cleaned);
+      } else {
+        window.sessionStorage.removeItem(DESKTOP_TOKEN_STORAGE_KEY);
+      }
+    }
+  } catch {
+    // Ignore sessionStorage errors in restricted environments
+  }
+}
+
+export function getDesktopToken(): string | null {
+  if (desktopTokenCache) return desktopTokenCache;
+  try {
+    if (typeof window !== 'undefined' && window.sessionStorage) {
+      const stored = window.sessionStorage.getItem(DESKTOP_TOKEN_STORAGE_KEY)?.trim() || null;
+      if (stored) {
+        desktopTokenCache = stored;
+        return stored;
+      }
+    }
+  } catch {
+    // Ignore sessionStorage errors
+  }
+  return null;
+}
+
 export function setUnauthorizedHandler(handler: UnauthorizedHandler | null) {
   onUnauthorized = handler;
 }
@@ -137,6 +172,10 @@ export async function apiRequest<T>(path: string, options: RequestOptions = {}):
   const headers: Record<string, string> = {
     'X-Monitor-Request': '1',
   };
+  const desktopToken = getDesktopToken();
+  if (desktopToken) {
+    headers['X-Monitor-Desktop-Token'] = desktopToken;
+  }
   if (options.body !== undefined) {
     headers['Content-Type'] = 'application/json';
   }

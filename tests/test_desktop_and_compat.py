@@ -283,6 +283,35 @@ class DesktopPackagingConfigTests(unittest.TestCase):
         if any(w.get("transparent") is True for w in windows):
             self.assertTrue(tauri_conf.get("app", {}).get("macOSPrivateApi"))
 
+        popover = next((w for w in windows if w.get("label") == "tray-popover"), None)
+        self.assertIsNotNone(popover)
+        self.assertTrue(popover.get("acceptFirstMouse"))
+
+        cap = json.loads(
+            (root / "desktop" / "src-tauri" / "capabilities" / "default.json").read_text(encoding="utf-8")
+        )
+        self.assertEqual(set(cap.get("windows", [])), {"main", "tray-popover"})
+        self.assertTrue(cap.get("local", True))
+        remote_urls = cap.get("remote", {}).get("urls", [])
+        self.assertTrue(remote_urls)
+        for url in remote_urls:
+            self.assertTrue(
+                url.startswith("http://127.0.0.1:") or url.startswith("http://localhost:"),
+                f"Remote ACL URL must stay strictly on loopback, got: {url}",
+            )
+        perms = set(cap.get("permissions", []))
+        for required in (
+            "allow-open-main-window",
+            "allow-hide-tray-popover",
+            "allow-quit-app",
+            "allow-get-desktop-info",
+            "allow-set-autostart",
+            "allow-check-for-updates",
+            "allow-install-update",
+            "allow-open-external-url",
+        ):
+            self.assertIn(required, perms)
+
 
 if __name__ == "__main__":
     unittest.main()

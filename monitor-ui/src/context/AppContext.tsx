@@ -1,7 +1,7 @@
 import React, { createContext, useCallback, useContext, useEffect, useMemo, useRef, useState } from 'react';
 import { useNavigate } from 'react-router-dom';
 import type { AppState, DesktopEventsResponse, MonitorItem, SessionInfo } from '../types';
-import { ApiError, apiGet, apiPost, bootstrapDesktopSession, setUnauthorizedHandler } from '../lib/api';
+import { ApiError, apiGet, apiPost, bootstrapDesktopSession, setDesktopToken, setUnauthorizedHandler } from '../lib/api';
 import { useI18n } from '../i18n';
 
 export interface ToastItem {
@@ -176,6 +176,7 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
         const params = new URLSearchParams(window.location.search);
         const desktopToken = params.get('desktop_token');
         if (desktopToken) {
+          setDesktopToken(desktopToken);
           params.delete('desktop_token');
           const nextSearch = params.toString();
           const cleanUrl = `${window.location.pathname}${nextSearch ? `?${nextSearch}` : ''}${window.location.hash}`;

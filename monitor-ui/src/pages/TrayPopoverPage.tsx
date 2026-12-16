@@ -119,6 +119,18 @@ export function TrayPopoverPage() {
     }
   }, [toggling, refreshState]);
 
+  const handleOpenMain = useCallback((route?: string) => {
+    void openMainWindow(route).catch((err) => {
+      console.error('[TrayPopover] failed to open main window:', err);
+    });
+  }, []);
+
+  const handleQuit = useCallback(() => {
+    void quitDesktopApp().catch((err) => {
+      console.error('[TrayPopover] failed to quit desktop app:', err);
+    });
+  }, []);
+
   const activeCount = activeMonitors.length;
   const enabled = Boolean(state?.enabled);
   const running = Boolean(state?.running);
@@ -202,7 +214,7 @@ export function TrayPopoverPage() {
               className="tray-icon-btn"
               title={t('tray.openMainTitle')}
               aria-label={t('tray.openMainTitle')}
-              onClick={() => void openMainWindow('/')}
+              onClick={() => handleOpenMain('/')}
             >
               <ExternalLink size={14} aria-hidden="true" />
             </button>
@@ -223,7 +235,7 @@ export function TrayPopoverPage() {
               <button
                 type="button"
                 className="btn btn-primary btn-sm"
-                onClick={() => void openMainWindow('/add')}
+                onClick={() => handleOpenMain('/add')}
               >
                 <Plus size={14} aria-hidden="true" />
                 <span>{t('tray.addFirstBtn')}</span>
@@ -250,7 +262,7 @@ export function TrayPopoverPage() {
                     <button
                       type="button"
                       className="tray-paper-row"
-                      onClick={() => void openMainWindow(`/papers/${encodeURIComponent(paper.id)}`)}
+                      onClick={() => handleOpenMain(`/papers/${encodeURIComponent(paper.id)}`)}
                     >
                       <div className="tray-paper-main">
                         <div className="tray-paper-top">
@@ -343,7 +355,7 @@ export function TrayPopoverPage() {
                   ? t('tray.updateDotTitle', { version: cachedUpdate.latest_version })
                   : `v${appVersion}`
               }
-              onClick={() => void openMainWindow('/settings?tab=runtime')}
+              onClick={() => handleOpenMain('/settings?tab=runtime')}
             >
               <span>v{appVersion}</span>
               {hasUpdate && <span className="tray-update-dot" aria-hidden="true" />}
@@ -354,7 +366,7 @@ export function TrayPopoverPage() {
               className="tray-icon-btn"
               title={t('tray.settingsTitle')}
               aria-label={t('tray.settingsTitle')}
-              onClick={() => void openMainWindow('/settings?tab=runtime')}
+              onClick={() => handleOpenMain('/settings?tab=runtime')}
             >
               <Settings size={14} aria-hidden="true" />
             </button>
@@ -365,7 +377,7 @@ export function TrayPopoverPage() {
                 className="tray-icon-btn tray-icon-btn--danger"
                 title={t('tray.quitTitle')}
                 aria-label={t('tray.quitTitle')}
-                onClick={() => void quitDesktopApp()}
+                onClick={() => handleQuit()}
               >
                 <Power size={14} aria-hidden="true" />
               </button>

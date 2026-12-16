@@ -20,7 +20,7 @@ body:
         - macOS Desktop App (.dmg)
         - Windows Desktop App (.exe / .msi)
         - Docker / Docker Compose / GHCR
-        - Cloud PaaS (Render / Railway / Fly.io / Zeabur / Coolify)
+        - Cloud PaaS (Railway / Fly.io / Zeabur / Coolify)
         - Local Python CLI (uv)
         - Other
     validations:

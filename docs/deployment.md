@@ -2,7 +2,7 @@
 
 [README](../README.md) · [中文版](deployment_zh.md)
 
-This guide covers one-click cloud hosting (Render, Railway, Fly.io, Zeabur, Coolify), Vercel static frontend hosting with API proxying, Docker Compose / GHCR, HTTPS reverse proxies, 9-channel notification parameters, 2FA/TOTP & failover best practices, building from source, backups, and security design for **OpenReview Tracker**.
+This guide covers one-click cloud hosting (Railway, Fly.io, Zeabur, Coolify), Vercel static frontend hosting with API proxying, Docker Compose / GHCR, HTTPS reverse proxies, 9-channel notification parameters, 2FA/TOTP & failover best practices, building from source, backups, and security design for **OpenReview Tracker**.
 
 ---
 
@@ -12,27 +12,20 @@ OpenReview Tracker runs a single lightweight container serving both the web cons
 
 > **Important for all cloud platforms**: Keep **1 instance** (`numInstances = 1`) and attach a **persistent volume mounted at `/data`** so your admin password, encrypted OpenReview sessions, and SQLite score history survive redeploys.
 
-### Render (`render.yaml`)
-
-This repository ships a ready-to-use Render Blueprint in [`render.yaml`](../render.yaml) with Docker build, `/health` probe, `COOKIE_SECURE=true`, `FORWARDED_ALLOW_IPS=*`, and a 1 GB persistent disk at `/data`.
-
-1. Click **Deploy to Render** in the [README](../README.md) (or import `https://github.com/yudaleng/openreview-tracker` as a Render Blueprint).
-2. Confirm the `starter` plan (Render persistent disks require a paid plan; Render's free tier does not support persistent disks and spins down idle services).
-3. Once healthy, open your `*.onrender.com` URL and set your administrator password.
-
 ### Railway (`railway.json`)
 
 [`railway.json`](../railway.json) configures Railway to build from `Dockerfile` and probe `GET /health`.
 
 1. Click **Deploy on Railway** in the [README](../README.md) (or create a new service from `yudaleng/openreview-tracker`).
-2. Add a **Volume** mounted at **`/data`** in the service settings.
+2. Add a persistent **Volume** mounted at **`/data`** in the service settings so your encrypted settings, OpenReview sessions, and SQLite snapshots survive redeploys.
 3. Add the recommended **Variables**:
    - `MONITOR_DATA_DIR=/data`
    - `STATE_DB=/data/monitor.sqlite3`
    - `COOKIE_SECURE=true`
    - `FORWARDED_ALLOW_IPS=*`
    - `TZ=Asia/Shanghai` (or your preferred IANA timezone)
-4. Generate a public domain under **Settings -> Networking**; Railway injects `PORT` automatically.
+4. **Generate a public domain (most common gotcha)**: Railway does **not** expose a public URL by default. Once the service is deployed, go to your Railway service → **Settings** → **Networking** → **Public Networking** and click **Generate Domain** (leave the target port blank so it automatically matches Railway's injected `$PORT`, or enter `8000` matching `Dockerfile`'s default `${PORT:-8000}`).
+5. Open your generated `*.up.railway.app` URL immediately and set your **Web Console Admin Password** on first visit (stored PBKDF2-hashed & Fernet-encrypted in `/data/settings.enc`—never stored in plaintext environment variables).
 
 ### Fly.io (`fly.toml`)
 
@@ -57,11 +50,11 @@ fly deploy
 
 ### Hosting the Frontend on Vercel (`monitor-ui/vercel.json`)
 
-> **Honest limitation**: Vercel is a stateless Serverless / Edge platform—it **cannot** run the 24/7 Python background polling worker or persist local SQLite / Fernet key files. You still need a container host (Render, Railway, Fly.io, Zeabur, or a VPS) for the backend.
+> **Honest limitation**: Vercel is a stateless Serverless / Edge platform—it **cannot** run the 24/7 Python background polling worker or persist local SQLite / Fernet key files. You still need a container host (Railway, Fly.io, Zeabur, or a VPS) for the backend.
 
 If you want the React web UI served from **Vercel's global CDN** in front of your backend container:
 
-1. Deploy the backend container first (e.g., on Render, Railway, Fly.io, or your own VPS) and note its HTTPS URL (for example `https://your-tracker-backend.onrender.com`).
+1. Deploy the backend container first (e.g., on Railway, Fly.io, Zeabur, or your own VPS) and note its HTTPS URL (for example `https://your-tracker-backend.up.railway.app`).
 2. Fork this repository and update the two `destination` hosts in [`monitor-ui/vercel.json`](../monitor-ui/vercel.json) (`/api/:path*` and `/health`) to point to your backend URL.
 3. Import your fork into Vercel with **Root Directory** set to **`monitor-ui`**. Vercel uses `monitor-ui/vercel.json` to run `npm run typecheck && npx vite build --outDir dist`, serve the static SPA, and proxy `/api/*` + `/health` transparently on the **same origin**—so `HttpOnly` + `SameSite=Strict` session cookies and `X-Monitor-Request: 1` CSRF protection work with zero CORS workarounds.
 4. *(Optional advanced override)* If you host the UI behind a custom subpath or gateway, you can set the build-time environment variable `VITE_API_BASE` (empty by default, which resolves to same-origin `/api/...`).
@@ -95,7 +88,7 @@ All Docker Compose variables have safe defaults, so creating a `.env` file is co
 |---|---|---|
 | `BIND_ADDRESS` | `127.0.0.1` | Host interface to bind. Keep `127.0.0.1` behind a reverse proxy or SSH tunnel until initial admin password setup is complete. |
 | `WEB_PORT` | `8766` | Host port mapped to container port `8000`. |
-| `PORT` | `8000` | Container listening port (automatically injected by Render, Railway, Zeabur, etc.). |
+| `PORT` | `8000` | Container listening port (automatically injected by Railway, Zeabur, etc.). |
 | `TZ` | `Asia/Shanghai` | Default log and formatting timezone. Conference source timezones (`AoE`, `UTC±HH:MM`, IANA) are always preserved independently. |
 | `COOKIE_SECURE` | `auto` | Session cookie `Secure` flag (`auto` \| `true` \| `false`). `auto` enables `Secure` when served over HTTPS or `X-Forwarded-Proto: https`. |
 | `FORWARDED_ALLOW_IPS` | `127.0.0.1` | Proxy IP/CIDR list trusted by Uvicorn `--proxy-headers` (e.g., `127.0.0.1`, `172.16.0.0/12`, or `*` behind managed PaaS proxies). |

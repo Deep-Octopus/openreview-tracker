@@ -11,14 +11,13 @@ Track paper reviews, multi-dimensional score trajectories, decisions, and confer
   <strong>English</strong> ·
   <a href="README_zh.md">简体中文</a> ·
   <a href="docs/deployment.md">Cloud &amp; Self-Hosting Guide</a> ·
-  <a href="https://github.com/yudaleng/openreview-tracker/releases">Releases</a>
+  <a href="https://github.com/yudaleng/openreview-tracker/releases/latest">Releases</a>
 </p>
 
 <p>
-  <a href="https://github.com/yudaleng/openreview-tracker/releases"><img src="https://img.shields.io/badge/release-v0.1.0-356750?style=flat-square" alt="Release v0.1.0" /></a>
+  <a href="https://github.com/yudaleng/openreview-tracker/releases/latest"><img src="https://img.shields.io/github/v/release/yudaleng/openreview-tracker?display_name=tag&style=flat-square&color=1f5c3a" alt="Latest Release" /></a>
   <a href="LICENSE"><img src="https://img.shields.io/badge/license-MIT-2563eb?style=flat-square" alt="MIT License" /></a>
   <img src="https://img.shields.io/badge/platforms-macOS%20%C2%B7%20Windows%20%C2%B7%20Docker-475569?style=flat-square" alt="Platforms: macOS, Windows, Docker" />
-  <img src="https://img.shields.io/badge/stack-Tauri%20v2%20%C2%B7%20React%2019%20%C2%B7%20FastAPI-0f766e?style=flat-square" alt="Stack: Tauri v2, React 19, FastAPI" />
 </p>
 
 </div>
@@ -54,26 +53,11 @@ Track paper reviews, multi-dimensional score trajectories, decisions, and confer
 
 ---
 
-## Why OpenReview Tracker?
-
-Most OpenReview monitor scripts break as soon as a conference changes its review schema, enforces 2FA, or rate-limits `/login`. OpenReview Tracker is engineered from the ground up for real submission cycles:
-
-| Capability | Traditional OpenReview Scripts | OpenReview Tracker |
-|---|---|---|
-| **New Venues (ACL ARR, NeurIPS, ICML, ICLR, AAAI)** | Hardcoded `rating` / `soundness` keys break every cycle | **Zero-hardcoding schema discovery** auto-detects numeric scales & lets you pin custom primary scores per venue |
-| **2FA / MFA & `429` Rate Limits** | Repeated login retries trigger OpenReview `429` lockouts | **Cross-process MFA circuit breaker**, split endpoint cooldowns, optional **encrypted TOTP auto-renewal**, and **anti-downgrade multi-account failover** |
-| **Daily Desktop Workflow** | Requires VPS, SSH, or Docker running 24/7 | **Native macOS Menu Bar / Windows System Tray app** (~0.37s instant open, zero Docker, Launch at Login, sleep/wake catch-up) |
-| **Post-Decision Noise Control** | Polls decided papers forever unless manually deleted | **One-click Paper Archiving** pauses polling while keeping full review history and score snapshots searchable |
-| **Rebuttal Preparation** | Manually copying scores & comments from browser tabs | **Automatic score trajectories (`4 → 6 → 7`)**, KaTeX math rendering & **one-click Rebuttal Markdown packet** export |
-| **Multi-Channel Alert Delivery** | Single webhook; dropped alerts when a provider blips | **9 built-in channels** backed by a durable SQLite outbox with per-channel exponential backoff |
-
----
-
 ## Quick Start
 
 ### 1. Native Desktop App (Recommended — Zero Docker)
 
-Download the latest installer from **[GitHub Releases](https://github.com/yudaleng/openreview-tracker/releases)**:
+Download the latest installer from **[GitHub Releases](https://github.com/yudaleng/openreview-tracker/releases/latest)**:
 
 - **macOS (Apple Silicon M1–M4)**: `*_aarch64.dmg`
 - **macOS (Intel)**: `*_x64.dmg`
@@ -92,16 +76,13 @@ Download the latest installer from **[GitHub Releases](https://github.com/yudale
 Deploy the full containerized backend + web UI with persistent `/data` storage on your favorite cloud host:
 
 <p>
-  <a href="https://render.com/deploy?repo=https://github.com/yudaleng/openreview-tracker"><img src="https://render.com/images/deploy-to-render-button.svg" alt="Deploy to Render" height="38" /></a>
-  &nbsp;&nbsp;
   <a href="https://railway.com/new?template=https://github.com/yudaleng/openreview-tracker"><img src="https://railway.com/button.svg" alt="Deploy on Railway" height="38" /></a>
 </p>
 
-- **Render** ([`render.yaml`](render.yaml)): Blueprint with Dockerfile build, `/health` probe, `COOKIE_SECURE=true`, and a 1 GB `/data` persistent disk (requires a paid plan such as `starter`).
-- **Railway** ([`railway.json`](railway.json)): Auto-detects `Dockerfile` and `/health`; attach a `/data` Volume and set `COOKIE_SECURE=true` & `FORWARDED_ALLOW_IPS=*`.
+- **Railway** ([`railway.json`](railway.json)): Auto-detects `Dockerfile` and `/health`. Attach a persistent **Volume** at `/data`, set `MONITOR_DATA_DIR=/data`, `STATE_DB=/data/monitor.sqlite3`, `COOKIE_SECURE=true`, and `FORWARDED_ALLOW_IPS=*`. **Important**: Railway does not assign a public URL by default—after deployment finishes, open **Settings → Networking → Public Networking** and click **Generate Domain** (leave the port blank to match Railway's `$PORT`, or use `8000` matching `Dockerfile`'s default `${PORT:-8000}`), then open the generated URL immediately to initialize your Web Console admin password.
 - **Fly.io** ([`fly.toml`](fly.toml)): Always-on machine (`auto_stop_machines = "off"`, `min_machines_running = 1`) with `/data` volume mount—run `fly launch --copy-config --no-deploy && fly volumes create openreview_tracker_data --size 1 && fly deploy`.
 - **Zeabur / Coolify**: Import the repo or `ghcr.io/yudaleng/openreview-tracker:latest`, mount `/data`, and let the platform inject `PORT`.
-- **Vercel Frontend Proxy** ([`monitor-ui/vercel.json`](monitor-ui/vercel.json)): Vercel Serverless cannot run persistent 24/7 polling workers or local SQLite disks, so use `monitor-ui/vercel.json` to host the React SPA on Vercel's global CDN and transparently proxy `/api/*` + `/health` to your Render / Railway / Fly.io / VPS backend container.
+- **Vercel Frontend Proxy** ([`monitor-ui/vercel.json`](monitor-ui/vercel.json)): Vercel Serverless cannot run persistent 24/7 polling workers or local SQLite disks, so use `monitor-ui/vercel.json` to host the React SPA on Vercel's global CDN and transparently proxy `/api/*` + `/health` to your Railway / Fly.io / VPS backend container.
 
 See **[docs/deployment.md](docs/deployment.md)** for step-by-step cloud setup, HTTPS reverse proxies, and backups.
 

@@ -7,7 +7,7 @@ on:
   workflow_dispatch:
     inputs:
       version:
-        description: "Release tag override when triggered manually (e.g. v0.1.0)"
+        description: "Release tag override when triggered manually (e.g. v0.2.0)"
         required: false
         default: ""
 
@@ -56,9 +56,85 @@ jobs:
         working-directory: monitor-ui
         run: npm run typecheck && npm test
 
+  prepare-release:
+    name: Prepare Draft Release & Auto-Generated Notes
+    needs: [test]
+    runs-on: ubuntu-latest
+    outputs:
+      release_id: ${{ steps.create-release.outputs.id }}
+      tag: ${{ steps.meta.outputs.tag }}
+      release_name: ${{ steps.meta.outputs.release_name }}
+      prerelease: ${{ steps.meta.outputs.prerelease }}
+      should_publish: ${{ steps.meta.outputs.should_publish }}
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Resolve release tag and metadata
+        id: meta
+        shell: bash
+        env:
+          INPUT_VERSION: ${{ inputs.version }}
+        run: |
+          if [[ "${GITHUB_REF}" == refs/tags/* ]]; then
+            TAG="${GITHUB_REF_NAME}"
+            SHOULD_PUBLISH="true"
+          elif [[ -n "${INPUT_VERSION}" ]]; then
+            TAG="${INPUT_VERSION}"
+            SHOULD_PUBLISH="false"
+          else
+            VERSION="$(node -p "require('./desktop/src-tauri/tauri.conf.json').version")"
+            TAG="v${VERSION}"
+            SHOULD_PUBLISH="false"
+          fi
+
+          if [[ "${TAG}" == *-* ]]; then
+            PRERELEASE="true"
+          else
+            PRERELEASE="false"
+          fi
+
+          echo "tag=${TAG}" >> "$GITHUB_OUTPUT"
+          echo "release_name=OpenReview Tracker ${TAG}" >> "$GITHUB_OUTPUT"
+          echo "prerelease=${PRERELEASE}" >> "$GITHUB_OUTPUT"
+          echo "should_publish=${SHOULD_PUBLISH}" >> "$GITHUB_OUTPUT"
+
+      - name: Create or update draft GitHub Release with auto-generated notes
+        id: create-release
+        uses: softprops/action-gh-release@v2
+        with:
+          token: ${{ secrets.GITHUB_TOKEN }}
+          tag_name: ${{ steps.meta.outputs.tag }}
+          name: ${{ steps.meta.outputs.release_name }}
+          draft: true
+          prerelease: ${{ steps.meta.outputs.prerelease == 'true' }}
+          target_commitish: ${{ github.sha }}
+          generate_release_notes: true
+          body: |
+            ## Desktop Installers (Menu Bar / System Tray — No Docker Required)
+
+            Download the installer matching your platform from **Assets** below:
+
+            - **macOS (Apple Silicon / M1–M4)**: `*_aarch64.dmg`
+            - **macOS (Intel)**: `*_x64.dmg`
+            - **Windows (64-bit)**: `*-setup.exe` (NSIS) or `*.msi`
+
+            > **macOS first launch (unsigned open-source build)**:
+            > After dragging **OpenReview Tracker.app** into `/Applications`, if macOS Gatekeeper reports the app is damaged or from an unidentified developer, run once in Terminal:
+            > ```bash
+            > xattr -cr "/Applications/OpenReview Tracker.app"
+            > ```
+            > Then open the app normally. Closing the window hides it cleanly to the top Menu Bar with native OS notifications.
+
+            ## Docker Multi-Arch Image (`linux/amd64`, `linux/arm64`)
+
+            ```bash
+            docker pull ghcr.io/${{ github.repository }}:latest
+            ```
+
   build-desktop:
     name: Build Desktop (${{ matrix.label }})
-    needs: [test]
+    needs: [prepare-release]
     strategy:
       fail-fast: false
       matrix:
@@ -154,31 +230,9 @@ jobs:
           projectPath: desktop
           args: --target ${{ matrix.target }} ${{ steps.updater-cfg.outputs.extra_args }}
           includeUpdaterJson: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY != '' && secrets.TAURI_UPDATER_PUBKEY != '' }}
-          tagName: ${{ startsWith(github.ref, 'refs/tags/') && github.ref_name || (inputs.version != '' && inputs.version || 'v0.1.1') }}
-          releaseName: "OpenReview Tracker ${{ startsWith(github.ref, 'refs/tags/') && github.ref_name || (inputs.version != '' && inputs.version || 'v0.1.1') }}"
-          releaseDraft: ${{ github.event_name == 'workflow_dispatch' }}
-          prerelease: ${{ contains(github.ref_name, '-') }}
-          releaseBody: |
-            ## Desktop Installers (Menu Bar / System Tray — No Docker Required)
-
-            Download the installer matching your platform from **Assets** below:
-
-            - **macOS (Apple Silicon / M1–M4)**: `*_aarch64.dmg`
-            - **macOS (Intel)**: `*_x64.dmg`
-            - **Windows (64-bit)**: `*-setup.exe` (NSIS) or `*.msi`
-
-            > **macOS first launch (unsigned open-source build)**:
-            > After dragging **OpenReview Tracker.app** into `/Applications`, if macOS Gatekeeper reports the app is damaged or from an unidentified developer, run once in Terminal:
-            > ```bash
-            > xattr -cr "/Applications/OpenReview Tracker.app"
-            > ```
-            > Then open the app normally. Closing the window hides it cleanly to the top Menu Bar with native OS notifications.
-
-            ## Docker Multi-Arch Image (`linux/amd64`, `linux/arm64`)
-
-            ```bash
-            docker pull ghcr.io/${{ github.repository }}:latest
-            ```
+          releaseId: ${{ needs.prepare-release.outputs.release_id }}
+          tagName: ${{ needs.prepare-release.outputs.tag }}
+          releaseDraft: true
 
   publish-docker:
     name: Build & Push Multi-Arch Docker Image (GHCR)
@@ -226,3 +280,24 @@ jobs:
           labels: ${{ steps.meta.outputs.labels }}
           cache-from: type=gha
           cache-to: type=gha,mode=max
+
+  publish-release:
+    name: Publish GitHub Release
+    needs: [prepare-release, build-desktop, publish-docker]
+    if: needs.prepare-release.outputs.should_publish == 'true'
+    runs-on: ubuntu-latest
+    steps:
+      - name: Publish draft release as Latest
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          RELEASE_ID: ${{ needs.prepare-release.outputs.release_id }}
+          IS_PRERELEASE: ${{ needs.prepare-release.outputs.prerelease }}
+        run: |
+          MAKE_LATEST="true"
+          if [[ "${IS_PRERELEASE}" == "true" ]]; then
+            MAKE_LATEST="false"
+          fi
+          gh api --method PATCH \
+            "repos/${GITHUB_REPOSITORY}/releases/${RELEASE_ID}" \
+            -F draft=false \
+            -f make_latest="${MAKE_LATEST}"

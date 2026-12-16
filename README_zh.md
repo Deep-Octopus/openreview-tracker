@@ -11,14 +11,13 @@
   <a href="README.md">English</a> ·
   <strong>简体中文</strong> ·
   <a href="docs/deployment_zh.md">云端部署与自托管指南</a> ·
-  <a href="https://github.com/yudaleng/openreview-tracker/releases">下载安装包</a>
+  <a href="https://github.com/yudaleng/openreview-tracker/releases/latest">下载安装包</a>
 </p>
 
 <p>
-  <a href="https://github.com/yudaleng/openreview-tracker/releases"><img src="https://img.shields.io/badge/release-v0.1.0-356750?style=flat-square" alt="Release v0.1.0" /></a>
+  <a href="https://github.com/yudaleng/openreview-tracker/releases/latest"><img src="https://img.shields.io/github/v/release/yudaleng/openreview-tracker?display_name=tag&style=flat-square&color=1f5c3a" alt="最新 Release" /></a>
   <a href="LICENSE"><img src="https://img.shields.io/badge/license-MIT-2563eb?style=flat-square" alt="MIT License" /></a>
   <img src="https://img.shields.io/badge/platforms-macOS%20%C2%B7%20Windows%20%C2%B7%20Docker-475569?style=flat-square" alt="支持平台：macOS、Windows、Docker" />
-  <img src="https://img.shields.io/badge/stack-Tauri%20v2%20%C2%B7%20React%2019%20%C2%B7%20FastAPI-0f766e?style=flat-square" alt="技术栈：Tauri v2、React 19、FastAPI" />
 </p>
 
 </div>
@@ -54,26 +53,11 @@
 
 ---
 
-## 为什么选择 OpenReview Tracker？
-
-传统 OpenReview 监控脚本往往一遇到新会议字段变更、账号强制 2FA 或接口限流就彻底失效。OpenReview Tracker 针对真实投稿与 Rebuttal 全流程从零打造：
-
-| 核心维度 | 传统 OpenReview 监控脚本 | OpenReview Tracker |
-|---|---|---|
-| **新会议兼容（ACL ARR / NeurIPS / ICML / ICLR / AAAI）** | 硬编码 `rating` / `soundness` 字段，换届即失效 | **零硬编码 Schema 自动发现**，自动识别任意分制与维度，支持按会议自定义主评分 |
-| **2FA 防限流与账号高可用** | 后台反复重试 `/login` 触发 OpenReview `429` 封禁 | **跨进程 MFA 熔断 + 分接口冷却**、可选**加密 TOTP 自动续签**与**防降级多账号故障切换** |
-| **日常使用体验（免折腾）** | 必须维护 VPS / SSH / Docker 才能持续监控 | **原生 macOS 状态栏 / Windows 托盘应用**（约 0.37s 秒开、免 Docker、开机自启、休眠唤醒补检） |
-| **出结果后的降噪管理** | 录用/撤稿论文继续无限轮询，只能手动删除 | **一键论文归档停轮询**，完整保留历史评审与改分快照随时回查 |
-| **Rebuttal 写作效率** | 手动在浏览器多个标签页复制分数和审稿意见 | **自动记录评分演变（`4 → 6 → 7`）**、KaTeX 公式渲染与**一键导出 Rebuttal Markdown 包** |
-| **通知送达可靠性** | 单 Webhook 推送，网络抖动直接丢消息 | **9 种推送渠道** + SQLite 持久化 Outbox 队列，单渠道故障互不阻塞 |
-
----
-
 ## 快速上手（4 种零门槛启动方式）
 
 ### 1. 原生桌面端（推荐 — 免 Docker）
 
-前往 **[GitHub Releases](https://github.com/yudaleng/openreview-tracker/releases)** 下载安装包：
+前往 **[GitHub Releases](https://github.com/yudaleng/openreview-tracker/releases/latest)** 下载最新安装包：
 
 - **macOS（Apple Silicon M1–M4）**：`*_aarch64.dmg`
 - **macOS（Intel 芯片）**：`*_x64.dmg`
@@ -92,16 +76,13 @@
 一行点选部署完整容器（含后台轮询与 `/data` 加密持久化）：
 
 <p>
-  <a href="https://render.com/deploy?repo=https://github.com/yudaleng/openreview-tracker"><img src="https://render.com/images/deploy-to-render-button.svg" alt="Deploy to Render" height="38" /></a>
-  &nbsp;&nbsp;
   <a href="https://railway.com/new?template=https://github.com/yudaleng/openreview-tracker"><img src="https://railway.com/button.svg" alt="Deploy on Railway" height="38" /></a>
 </p>
 
-- **Render**（[`render.yaml`](render.yaml)）：内置 Blueprint 配置，自动构建 Docker、挂载 1 GB `/data` 持久化盘、配置 `/health` 健康检查与 `COOKIE_SECURE=true`（持久化盘需选择 `starter` 等付费套餐）。
-- **Railway**（[`railway.json`](railway.json)）：自动识别 `Dockerfile` 与 `/health` 检查；在控制台挂载 `/data` Volume 并配置 `COOKIE_SECURE=true` 与 `FORWARDED_ALLOW_IPS=*` 即可。
+- **Railway**（[`railway.json`](railway.json)）：自动识别 `Dockerfile` 与 `/health` 检查；在控制台挂载 `/data` 持久化卷并配置 `MONITOR_DATA_DIR=/data`、`STATE_DB=/data/monitor.sqlite3`、`COOKIE_SECURE=true` 与 `FORWARDED_ALLOW_IPS=*`。**注意**：Railway 默认不会分配公网域名，部署完成后需前往服务 → **Settings** → **Networking** → **Public Networking** 点击 **Generate Domain**（端口留空以自动匹配 `$PORT`，或填 `8000` 匹配容器默认 `${PORT:-8000}`），生成后立即打开域名完成 Web 控制台管理员密码初始化。
 - **Fly.io**（[`fly.toml`](fly.toml)）：默认关闭休眠（`auto_stop_machines = "off"`、`min_machines_running = 1`）并挂载 `/data` 卷，执行 `fly launch --copy-config --no-deploy && fly volumes create openreview_tracker_data --size 1 && fly deploy`。
 - **Zeabur / Coolify**：导入仓库或预构建镜像 `ghcr.io/yudaleng/openreview-tracker:latest`，挂载 `/data` 卷，平台会自动注入 `PORT`。
-- **Vercel 前端托管与反代**（[`monitor-ui/vercel.json`](monitor-ui/vercel.json)）：Vercel 为无状态 Serverless 平台，不支持常驻轮询进程与本地 SQLite 卷；可通过 `monitor-ui/vercel.json` 将前端托管在 Vercel 全球 CDN，并将 `/api/*` 与 `/health` 同源反代到 Render / Railway / Fly.io / VPS 后端容器。
+- **Vercel 前端托管与反代**（[`monitor-ui/vercel.json`](monitor-ui/vercel.json)）：Vercel 为无状态 Serverless 平台，不支持常驻轮询进程与本地 SQLite 卷；可通过 `monitor-ui/vercel.json` 将前端托管在 Vercel 全球 CDN，并将 `/api/*` 与 `/health` 同源反代到 Railway / Fly.io / VPS 后端容器。
 
 完整云部署步骤、HTTPS 反向代理与数据备份请查阅 **[docs/deployment_zh.md](docs/deployment_zh.md)**。
 

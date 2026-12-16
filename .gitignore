@@ -1,0 +1,42 @@
+node_modules
+
+.env
+.env.*
+
+.venv
+__pycache__
+*.pyc
+
+.DS_Store
+.claude/
+
+*.db
+*.sqlite
+*.sqlite3
+
+# Frontend build outputs
+backend/app/static/monitor/
+monitor-ui/dist/
+
+# Desktop sidecar & Rust build outputs
+build/
+desktop/src-tauri/target/
+desktop/src-tauri/gen/schemas/
+desktop/src-tauri/binaries/openreview-monitor-server-*
+desktop/src-tauri/binaries/openreview-tracker-server-*
+desktop/src-tauri/tauri.updater.conf.json
+desktop/src-tauri/resources/sidecar/*
+!desktop/src-tauri/resources/sidecar/.gitkeep
+
+# Private monitor runtime state and backups
+/data/
+/backups/
+*.enc
+*.key
+*.bak
+*.tar.gz
+*.tgz
+openreview-sessions.lock
+settings.lock
+*.log
+yarn.lock

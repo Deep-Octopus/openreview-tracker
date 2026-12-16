@@ -1,0 +1,2 @@
+# Optional --onefile sidecar binaries (openreview-tracker-server-<target-triple>[.exe])
+# are gitignored; default --onedir bundles live in desktop/src-tauri/resources/sidecar/.

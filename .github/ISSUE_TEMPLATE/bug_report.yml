@@ -1,0 +1,81 @@
+name: Bug Report
+description: Report a bug or unexpected behavior in OpenReview Tracker (报告 Bug 或异常行为)
+title: "[Bug]: "
+labels: ["bug"]
+body:
+  - type: markdown
+    attributes:
+      value: |
+        > **Privacy & Security Warning / 隐私与安全提醒**
+        > - **NEVER** paste OpenReview passwords, TOTP secrets, session tokens, cookies, webhook secrets, or `.enc`/`.key` contents here.
+        > - **NEVER** share real double-blind paper IDs, submission titles, or reviewer identities—please redact them (e.g. `PAPER_ID_REDACTED`).
+        > - For security vulnerabilities (2FA, encryption, auth, SSRF, XSS), do **not** open a public issue; report privately via [GitHub Security Advisories](https://github.com/yudaleng/openreview-tracker/security/advisories/new).
+
+  - type: dropdown
+    id: deployment_mode
+    attributes:
+      label: Deployment / Runtime Mode (运行形态)
+      description: How are you running OpenReview Tracker?
+      options:
+        - macOS Desktop App (.dmg)
+        - Windows Desktop App (.exe / .msi)
+        - Docker / Docker Compose / GHCR
+        - Cloud PaaS (Render / Railway / Fly.io / Zeabur / Coolify)
+        - Local Python CLI (uv)
+        - Other
+    validations:
+      required: true
+
+  - type: input
+    id: version
+    attributes:
+      label: Version & Environment (版本号与系统环境)
+      description: App version, OS/arch, or Docker image tag.
+      placeholder: "e.g. v0.1.0, macOS 15.3 (Apple Silicon) / Docker linux/arm64"
+    validations:
+      required: true
+
+  - type: textarea
+    id: description
+    attributes:
+      label: What happened? (问题描述)
+      description: A clear and concise description of the bug.
+    validations:
+      required: true
+
+  - type: textarea
+    id: steps
+    attributes:
+      label: Steps to Reproduce (复现步骤)
+      description: How can maintainers reproduce this issue?
+      placeholder: |
+        1. Go to '...'
+        2. Click '...'
+        3. Observe error '...'
+    validations:
+      required: true
+
+  - type: textarea
+    id: expected
+    attributes:
+      label: Expected Behavior (预期行为)
+      description: What did you expect to happen instead?
+    validations:
+      required: false
+
+  - type: textarea
+    id: logs
+    attributes:
+      label: Redacted Logs or Diagnostics (脱敏日志 / 诊断信息)
+      description: Paste relevant logs with all credentials, tokens, emails, and real paper IDs removed.
+      render: text
+    validations:
+      required: false
+
+  - type: checkboxes
+    id: privacy_check
+    attributes:
+      label: Privacy Confirmation (隐私确认)
+      options:
+        - label: I confirm that I have removed all passwords, TOTP/webhook secrets, cookies, and real double-blind paper IDs from this report.
+          required: true

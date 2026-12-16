@@ -1,0 +1,8 @@
+blank_issues_enabled: false
+contact_links:
+  - name: Private Security Vulnerability Report (私密安全漏洞上报)
+    url: https://github.com/yudaleng/openreview-tracker/security/advisories/new
+    about: Privately report security issues (2FA, encryption, auth, SSRF, XSS) via GitHub Security Advisories instead of opening a public issue.
+  - name: GitHub Discussions (问答交流与想法讨论)
+    url: https://github.com/yudaleng/openreview-tracker/discussions
+    about: Ask usage questions, share deployment tips, or discuss general ideas with the community.

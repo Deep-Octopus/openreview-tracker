@@ -1,0 +1,40 @@
+# OpenReview Tracker — Fly.io deployment configuration
+# Run `fly launch --no-deploy` (or set a unique `app` name) and `fly deploy`.
+# Keep `auto_stop_machines = "off"` and `min_machines_running = 1` so 24/7 polling stays active.
+
+app = "openreview-tracker"
+primary_region = "sin"
+
+[build]
+  dockerfile = "Dockerfile"
+
+[env]
+  PORT = "8000"
+  MONITOR_DATA_DIR = "/data"
+  STATE_DB = "/data/monitor.sqlite3"
+  COOKIE_SECURE = "true"
+  FORWARDED_ALLOW_IPS = "*"
+  TZ = "Asia/Shanghai"
+
+[http_service]
+  internal_port = 8000
+  force_https = true
+  auto_stop_machines = "off"
+  auto_start_machines = true
+  min_machines_running = 1
+
+  [[http_service.checks]]
+    grace_period = "30s"
+    interval = "60s"
+    method = "GET"
+    timeout = "10s"
+    path = "/health"
+
+[mounts]
+  source = "openreview_tracker_data"
+  destination = "/data"
+
+[[vm]]
+  memory = "512mb"
+  cpu_kind = "shared"
+  cpus = 1

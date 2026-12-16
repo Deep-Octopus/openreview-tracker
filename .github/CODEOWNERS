@@ -1,0 +1,31 @@
+# Default owner for all files in this repository
+* @yudaleng
+
+# Security, authentication, encryption & 2FA / failover core
+/SECURITY.md @yudaleng
+/backend/app/monitor_web.py @yudaleng
+/backend/app/monitor_accounts.py @yudaleng
+/backend/app/openreview_sessions.py @yudaleng
+/backend/app/totp.py @yudaleng
+/backend/app/account_failover.py @yudaleng
+
+# Venue-agnostic score engine, schedule probing & background worker
+/backend/app/score_parser.py @yudaleng
+/backend/app/score_history.py @yudaleng
+/backend/app/feishu_worker.py @yudaleng
+/backend/app/paper_probe.py @yudaleng
+/backend/app/schedule_probe.py @yudaleng
+/backend/app/notifiers.py @yudaleng
+
+# Desktop Tauri v2 shell & PyInstaller sidecar packaging
+/desktop/ @yudaleng
+/scripts/build_sidecar.py @yudaleng
+
+# CI/CD workflows, container builds & cloud deployment templates
+/.github/ @yudaleng
+/Dockerfile @yudaleng
+/compose.yaml @yudaleng
+/render.yaml @yudaleng
+/railway.json @yudaleng
+/fly.toml @yudaleng
+/monitor-ui/vercel.json @yudaleng

@@ -1,0 +1,1415 @@
+use std::path::PathBuf;
+use std::process::Stdio;
+use std::sync::{Arc, Mutex};
+use std::time::{Duration, Instant};
+
+use rand::RngCore;
+use serde::{Deserialize, Serialize};
+use tauri::image::Image;
+use tauri::menu::{Menu, MenuItem, PredefinedMenuItem};
+use tauri::tray::{MouseButton, MouseButtonState, TrayIcon, TrayIconBuilder, TrayIconEvent};
+use tauri::{AppHandle, Manager, PhysicalPosition, Position, Rect, RunEvent, Size, Url, WindowEvent, Wry};
+use tauri_plugin_autostart::{MacosLauncher, ManagerExt as AutostartManagerExt};
+use tauri_plugin_notification::NotificationExt;
+use tauri_plugin_updater::{Update, UpdaterExt};
+use tokio::io::{AsyncBufReadExt, BufReader};
+use tokio::process::Child as AsyncChild;
+use tokio::sync::Mutex as AsyncMutex;
+
+const READY_PREFIX: &str = "OPENREVIEW_MONITOR_READY ";
+const TRAY_ID: &str = "openreview-tracker-tray";
+const MENU_OPEN_ID: &str = "tray_open";
+const MENU_SYNC_ID: &str = "tray_sync";
+const MENU_QUIT_ID: &str = "tray_quit";
+const POPOVER_LABEL: &str = "tray-popover";
+const MAIN_LABEL: &str = "main";
+const POPOVER_LOGICAL_WIDTH: f64 = 368.0;
+const POPOVER_LOGICAL_HEIGHT: f64 = 476.0;
+const DEFAULT_GITHUB_REPO: &str = "yudaleng/openreview-tracker";
+
+fn github_repo_slug() -> &'static str {
+    option_env!("OPENREVIEW_TRACKER_GITHUB_REPO")
+        .or(option_env!("OPENREVIEW_MONITOR_GITHUB_REPO"))
+        .or(option_env!("GITHUB_REPOSITORY"))
+        .filter(|s| !s.trim().is_empty())
+        .unwrap_or(DEFAULT_GITHUB_REPO)
+}
+
+fn updater_pubkey() -> Option<&'static str> {
+    option_env!("TAURI_UPDATER_PUBKEY")
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+}
+
+fn updater_endpoint_url(repo_slug: &str) -> String {
+    format!(
+        "https://github.com/{}/releases/latest/download/latest.json",
+        repo_slug.trim()
+    )
+}
+
+#[derive(Debug, Deserialize)]
+struct ReadySignal {
+    url: String,
+    #[allow(dead_code)]
+    port: u16,
+}
+
+#[derive(Debug, Deserialize)]
+struct MonitorStateItem {
+    #[serde(default)]
+    status: String,
+    #[serde(default)]
+    failures: u32,
+}
+
+#[derive(Debug, Deserialize)]
+struct ApiStateResponse {
+    #[serde(default)]
+    active_count: usize,
+    #[serde(default)]
+    enabled: bool,
+    #[serde(default)]
+    running: bool,
+    #[serde(default)]
+    monitors: Vec<MonitorStateItem>,
+}
+
+#[derive(Debug, Deserialize)]
+struct DesktopEventItem {
+    #[allow(dead_code)]
+    id: i64,
+    #[serde(default)]
+    title: String,
+    #[serde(default)]
+    body: String,
+}
+
+#[derive(Debug, Deserialize)]
+struct DesktopEventsResponse {
+    #[serde(default)]
+    events: Vec<DesktopEventItem>,
+    #[serde(default)]
+    latest_event_id: i64,
+}
+
+#[derive(Debug, Deserialize)]
+struct GithubReleaseResponse {
+    #[serde(default)]
+    tag_name: String,
+    #[serde(default)]
+    name: String,
+    #[serde(default)]
+    html_url: String,
+    #[serde(default)]
+    body: String,
+    #[serde(default)]
+    published_at: Option<String>,
+}
+
+#[derive(Debug, Serialize)]
+struct DesktopInfoResponse {
+    version: String,
+    platform: String,
+    arch: String,
+    autostart_enabled: bool,
+    updater_configured: bool,
+    repo_slug: String,
+}
+
+#[derive(Debug, Serialize)]
+struct AutostartResponse {
+    enabled: bool,
+}
+
+#[derive(Debug, Serialize)]
+struct UpdateCheckResponse {
+    status: String,
+    current_version: String,
+    latest_version: Option<String>,
+    update_available: bool,
+    can_auto_install: bool,
+    repo_slug: String,
+    release_url: String,
+    release_notes: String,
+    published_at: Option<String>,
+    error: Option<String>,
+}
+
+#[derive(Clone, Copy)]
+struct Labels {
+    starting: &'static str,
+    open: &'static str,
+    sync_now: &'static str,
+    quit: &'static str,
+    zh: bool,
+}
+
+fn detect_labels() -> Labels {
+    let lang = std::env::var("LC_ALL")
+        .or_else(|_| std::env::var("LC_MESSAGES"))
+        .or_else(|_| std::env::var("LANG"))
+        .unwrap_or_default()
+        .to_lowercase();
+    if lang.starts_with("zh") {
+        Labels {
+            starting: "正在启动本地监控服务…",
+            open: "打开 OpenReview Tracker",
+            sync_now: "立即同步全部论文",
+            quit: "退出",
+            zh: true,
+        }
+    } else {
+        Labels {
+            starting: "Starting local monitor…",
+            open: "Open OpenReview Tracker",
+            sync_now: "Sync All Papers Now",
+            quit: "Quit",
+            zh: false,
+        }
+    }
+}
+
+fn plural_en(count: usize, singular: &str, plural: &str) -> String {
+    if count == 1 {
+        format!("1 {}", singular)
+    } else {
+        format!("{} {}", count, plural)
+    }
+}
+
+struct DesktopState {
+    base_url: Option<String>,
+    token: String,
+    sidecar_pid: Option<u32>,
+    unread_count: usize,
+    last_event_id: Option<i64>,
+    active_count: usize,
+    enabled: bool,
+    running: bool,
+    error_count: usize,
+    labels: Labels,
+    last_popover_blur: Option<Instant>,
+}
+
+struct SidecarHandle(AsyncMutex<Option<AsyncChild>>);
+struct PendingUpdateState(AsyncMutex<Option<Update>>);
+
+impl DesktopState {
+    fn new(token: String, labels: Labels) -> Self {
+        Self {
+            base_url: None,
+            token,
+            sidecar_pid: None,
+            unread_count: 0,
+            last_event_id: None,
+            active_count: 0,
+            enabled: false,
+            running: false,
+            error_count: 0,
+            labels,
+            last_popover_blur: None,
+        }
+    }
+
+    fn status_summary(&self) -> String {
+        if self.base_url.is_none() {
+            return self.labels.starting.to_string();
+        }
+        if self.labels.zh {
+            if self.active_count == 0 {
+                return "监控待命 · 暂无活跃论文".to_string();
+            }
+            if !self.enabled {
+                return format!("已暂停 · {} 篇论文", self.active_count);
+            }
+            if self.error_count > 0 {
+                return format!("监控中 {} 篇 · {} 篇异常", self.active_count, self.error_count);
+            }
+            if self.running {
+                return format!("监控中 {} 篇 · 正常", self.active_count);
+            }
+            format!("监控中 {} 篇 · 启动中", self.active_count)
+        } else {
+            if self.active_count == 0 {
+                return "Idle · No active papers".to_string();
+            }
+            let papers_text = plural_en(self.active_count, "paper", "papers");
+            if !self.enabled {
+                return format!("Paused · {}", papers_text);
+            }
+            if self.error_count > 0 {
+                let err_text = plural_en(self.error_count, "error", "errors");
+                return format!("Monitoring {} · {}", papers_text, err_text);
+            }
+            if self.running {
+                return format!("Monitoring {} · OK", papers_text);
+            }
+            format!("Monitoring {} · Starting", papers_text)
+        }
+    }
+
+    fn open_menu_label(&self) -> String {
+        if self.unread_count == 0 {
+            return self.labels.open.to_string();
+        }
+        if self.labels.zh {
+            format!("{} ({} 条新动态)", self.labels.open, self.unread_count)
+        } else {
+            format!("{} ({} new)", self.labels.open, self.unread_count)
+        }
+    }
+
+    fn tooltip_text(&self) -> String {
+        let base = format!("OpenReview Tracker — {}", self.status_summary());
+        if self.unread_count > 0 {
+            if self.labels.zh {
+                format!("{}（{} 条未读）", base, self.unread_count)
+            } else {
+                format!("{} ({} unread)", base, self.unread_count)
+            }
+        } else {
+            base
+        }
+    }
+}
+
+#[derive(Clone)]
+struct TrayHandles {
+    open_item: MenuItem<Wry>,
+    tray: TrayIcon<Wry>,
+}
+
+impl TrayHandles {
+    fn sync_from_state(&self, state: &DesktopState) {
+        let _ = self.open_item.set_text(state.open_menu_label());
+        let _ = self.tray.set_tooltip(Some(state.tooltip_text()));
+        #[cfg(target_os = "macos")]
+        {
+            if state.unread_count > 0 {
+                let _ = self.tray.set_title(Some(format!("{}", state.unread_count)));
+            } else {
+                let _ = self.tray.set_title(Some(""));
+            }
+        }
+    }
+}
+
+fn generate_desktop_token() -> String {
+    let mut bytes = [0u8; 32];
+    rand::thread_rng().fill_bytes(&mut bytes);
+    let mut out = String::with_capacity(64);
+    for b in bytes {
+        use std::fmt::Write;
+        let _ = write!(&mut out, "{:02x}", b);
+    }
+    out
+}
+
+fn parse_semver(version: &str) -> (u64, u64, u64, String) {
+    let trimmed = version.trim().trim_start_matches('v').trim_start_matches('V');
+    let (core, suffix) = match trimmed.split_once(|c| c == '-' || c == '+') {
+        Some((a, b)) => (a, b.trim().to_string()),
+        None => (trimmed, String::new()),
+    };
+    let mut parts = core.split('.');
+    let major = parts.next().and_then(|s| s.parse::<u64>().ok()).unwrap_or(0);
+    let minor = parts.next().and_then(|s| s.parse::<u64>().ok()).unwrap_or(0);
+    let patch = parts.next().and_then(|s| s.parse::<u64>().ok()).unwrap_or(0);
+    (major, minor, patch, suffix)
+}
+
+fn is_newer_version(candidate: &str, current: &str) -> bool {
+    let (c_maj, c_min, c_pat, c_pre) = parse_semver(candidate);
+    let (cur_maj, cur_min, cur_pat, cur_pre) = parse_semver(current);
+    if (c_maj, c_min, c_pat) != (cur_maj, cur_min, cur_pat) {
+        return (c_maj, c_min, c_pat) > (cur_maj, cur_min, cur_pat);
+    }
+    if !cur_pre.is_empty() && c_pre.is_empty() {
+        return true;
+    }
+    if cur_pre.is_empty() && !c_pre.is_empty() {
+        return false;
+    }
+    c_pre > cur_pre
+}
+
+fn compute_popover_position(
+    icon_x: f64,
+    icon_y: f64,
+    icon_w: f64,
+    icon_h: f64,
+    popover_w: f64,
+    popover_h: f64,
+    mon_x: f64,
+    mon_y: f64,
+    mon_w: f64,
+    mon_h: f64,
+    margin: f64,
+) -> (i32, i32) {
+    let icon_center_x = icon_x + icon_w / 2.0;
+    let raw_x = icon_center_x - popover_w / 2.0;
+    let min_x = mon_x + margin;
+    let max_x = (mon_x + mon_w - popover_w - margin).max(min_x);
+    let clamped_x = raw_x.clamp(min_x, max_x);
+
+    let icon_in_lower_half = (icon_y + icon_h / 2.0) > (mon_y + mon_h / 2.0);
+    let gap = 6.0;
+    let raw_y = if icon_in_lower_half {
+        icon_y - popover_h - gap
+    } else {
+        icon_y + icon_h + gap
+    };
+    let min_y = mon_y + margin;
+    let max_y = (mon_y + mon_h - popover_h - margin).max(min_y);
+    let clamped_y = raw_y.clamp(min_y, max_y);
+
+    (clamped_x.round() as i32, clamped_y.round() as i32)
+}
+
+fn rect_to_physical(rect: &Rect, scale: f64) -> (f64, f64, f64, f64) {
+    let (x, y) = match rect.position {
+        Position::Physical(p) => (p.x as f64, p.y as f64),
+        Position::Logical(l) => (l.x * scale, l.y * scale),
+    };
+    let (w, h) = match rect.size {
+        Size::Physical(s) => (s.width as f64, s.height as f64),
+        Size::Logical(l) => (l.width * scale, l.height * scale),
+    };
+    (x, y, w, h)
+}
+
+fn toggle_tray_popover(app: &AppHandle, shared: &Arc<Mutex<DesktopState>>, rect: Rect) {
+    let Some(popover) = app.get_webview_window(POPOVER_LABEL) else {
+        return;
+    };
+
+    if popover.is_visible().unwrap_or(false) {
+        let _ = popover.hide();
+        return;
+    }
+
+    // If the popover was just hidden by losing focus when the user clicked the tray icon,
+    // treat this click as closing the popover rather than immediately re-opening it.
+    if let Ok(mut guard) = shared.lock() {
+        if let Some(last_blur) = guard.last_popover_blur {
+            if last_blur.elapsed() < Duration::from_millis(240) {
+                guard.last_popover_blur = None;
+                return;
+            }
+        }
+    }
+
+    let fallback_scale = popover.scale_factor().unwrap_or(1.0);
+    let (raw_ix, raw_iy, _, _) = rect_to_physical(&rect, fallback_scale);
+
+    // Find the display containing the clicked tray icon.
+    let target_monitor = popover
+        .available_monitors()
+        .ok()
+        .and_then(|monitors| {
+            monitors.into_iter().find(|m| {
+                let pos = m.position();
+                let sz = m.size();
+                let mx = pos.x as f64;
+                let my = pos.y as f64;
+                let mw = sz.width as f64;
+                let mh = sz.height as f64;
+                raw_ix >= mx && raw_ix <= mx + mw && raw_iy >= my && raw_iy <= my + mh
+            })
+        })
+        .or_else(|| popover.current_monitor().ok().flatten())
+        .or_else(|| popover.primary_monitor().ok().flatten());
+
+    let scale = target_monitor
+        .as_ref()
+        .map(|m| m.scale_factor())
+        .unwrap_or(fallback_scale);
+    let (ix, iy, iw, ih) = rect_to_physical(&rect, scale);
+    let popover_w = POPOVER_LOGICAL_WIDTH * scale;
+    let popover_h = POPOVER_LOGICAL_HEIGHT * scale;
+
+    if let Some(mon) = target_monitor {
+        let mpos = mon.position();
+        let msz = mon.size();
+        let (x, y) = compute_popover_position(
+            ix,
+            iy,
+            iw,
+            ih,
+            popover_w,
+            popover_h,
+            mpos.x as f64,
+            mpos.y as f64,
+            msz.width as f64,
+            msz.height as f64,
+            8.0 * scale,
+        );
+        let _ = popover.set_position(Position::Physical(PhysicalPosition::new(x, y)));
+    }
+
+    let _ = popover.show();
+    let _ = popover.set_focus();
+    let _ = popover.eval("window.dispatchEvent(new CustomEvent('orm-tray-open'))");
+}
+
+fn sanitize_route(route: Option<String>) -> Option<String> {
+    let raw = route?;
+    let trimmed = raw.trim();
+    if trimmed.starts_with('/') && !trimmed.starts_with("//") && trimmed.len() <= 256 {
+        Some(trimmed.to_string())
+    } else {
+        None
+    }
+}
+
+fn show_main_window(
+    app: &AppHandle,
+    shared: &Arc<Mutex<DesktopState>>,
+    handles: &TrayHandles,
+    route: Option<String>,
+) {
+    if let Some(popover) = app.get_webview_window(POPOVER_LABEL) {
+        let _ = popover.hide();
+    }
+    if let Ok(mut guard) = shared.lock() {
+        guard.unread_count = 0;
+        handles.sync_from_state(&guard);
+    }
+    #[cfg(target_os = "macos")]
+    {
+        let _ = app.set_activation_policy(tauri::ActivationPolicy::Regular);
+    }
+    if let Some(window) = app.get_webview_window(MAIN_LABEL) {
+        let _ = window.show();
+        let _ = window.unminimize();
+        let _ = window.set_focus();
+        if let Some(clean_route) = sanitize_route(route) {
+            if let Ok(route_json) = serde_json::to_string(&clean_route) {
+                let script = format!(
+                    "window.dispatchEvent(new CustomEvent('orm-navigate', {{ detail: {{ route: {} }} }}));",
+                    route_json
+                );
+                let _ = window.eval(&script);
+            }
+        }
+    }
+}
+
+fn hide_to_tray(app: &AppHandle) {
+    if let Some(window) = app.get_webview_window(MAIN_LABEL) {
+        let _ = window.hide();
+    }
+    #[cfg(target_os = "macos")]
+    {
+        let _ = app.set_activation_policy(tauri::ActivationPolicy::Accessory);
+    }
+}
+
+fn terminate_sidecar_sync(shared: &Arc<Mutex<DesktopState>>) {
+    let pid = shared.lock().ok().and_then(|mut g| g.sidecar_pid.take());
+    let Some(pid) = pid else { return };
+
+    #[cfg(unix)]
+    {
+        let _ = std::process::Command::new("kill")
+            .args(["-TERM", &pid.to_string()])
+            .status();
+    }
+    #[cfg(windows)]
+    {
+        use std::os::windows::process::CommandExt;
+        const CREATE_NO_WINDOW: u32 = 0x0800_0000;
+        let _ = std::process::Command::new("taskkill")
+            .args(["/PID", &pid.to_string(), "/T", "/F"])
+            .creation_flags(CREATE_NO_WINDOW)
+            .status();
+    }
+}
+
+async fn kill_sidecar_async(app: &AppHandle, shared: &Arc<Mutex<DesktopState>>) {
+    if let Some(handle) = app.try_state::<SidecarHandle>() {
+        let mut child_guard = handle.0.lock().await;
+        if let Some(mut child) = child_guard.take() {
+            let _ = child.kill().await;
+            let _ = child.wait().await;
+        }
+    }
+    terminate_sidecar_sync(shared);
+}
+
+fn resolve_sidecar_executable(app: &AppHandle) -> Result<PathBuf, String> {
+    let exe_name = if cfg!(windows) {
+        "openreview-tracker-server.exe"
+    } else {
+        "openreview-tracker-server"
+    };
+
+    let mut candidates: Vec<PathBuf> = Vec::new();
+    if let Ok(res_dir) = app.path().resource_dir() {
+        candidates.push(res_dir.join("sidecar").join(exe_name));
+        candidates.push(res_dir.join("resources").join("sidecar").join(exe_name));
+    }
+    if let Ok(exe_path) = std::env::current_exe() {
+        if let Some(exe_dir) = exe_path.parent() {
+            candidates.push(exe_dir.join("sidecar").join(exe_name));
+            candidates.push(exe_dir.join("../Resources/sidecar").join(exe_name));
+        }
+    }
+    candidates.push(
+        PathBuf::from(env!("CARGO_MANIFEST_DIR"))
+            .join("resources")
+            .join("sidecar")
+            .join(exe_name),
+    );
+
+    for path in &candidates {
+        if path.is_file() {
+            return Ok(path.clone());
+        }
+    }
+    Err(format!(
+        "Sidecar executable '{}' not found in {:?}",
+        exe_name, candidates
+    ))
+}
+
+fn truncate_chars(text: &str, max_chars: usize) -> String {
+    let mut chars = text.chars();
+    let snippet: String = chars.by_ref().take(max_chars).collect();
+    if chars.next().is_some() {
+        format!("{}…", snippet)
+    } else {
+        snippet
+    }
+}
+
+async fn post_sidecar_action(
+    client: &reqwest::Client,
+    shared: &Arc<Mutex<DesktopState>>,
+    path: &str,
+) {
+    let (base_url, token) = {
+        let Ok(guard) = shared.lock() else { return };
+        (guard.base_url.clone(), guard.token.clone())
+    };
+    let Some(base_url) = base_url else { return };
+    let url = format!("{}{}", base_url.trim_end_matches('/'), path);
+    let _ = client
+        .post(&url)
+        .header("X-Monitor-Request", "1")
+        .header("X-Monitor-Desktop-Token", token)
+        .json(&serde_json::json!({}))
+        .send()
+        .await;
+}
+
+async fn poll_sidecar_once(
+    app: &AppHandle,
+    client: &reqwest::Client,
+    shared: &Arc<Mutex<DesktopState>>,
+    handles: &TrayHandles,
+) {
+    let (base_url, token, last_event_id) = {
+        let Ok(guard) = shared.lock() else { return };
+        (guard.base_url.clone(), guard.token.clone(), guard.last_event_id)
+    };
+    let Some(base_url) = base_url else { return };
+    let base = base_url.trim_end_matches('/');
+
+    // 1. Refresh summary status for Menu Bar / System Tray.
+    if let Ok(resp) = client
+        .get(format!("{}/api/state", base))
+        .header("X-Monitor-Desktop-Token", &token)
+        .send()
+        .await
+    {
+        if resp.status().is_success() {
+            if let Ok(payload) = resp.json::<ApiStateResponse>().await {
+                let error_count = payload
+                    .monitors
+                    .iter()
+                    .filter(|m| m.status != "archived" && m.failures > 0)
+                    .count();
+                if let Ok(mut guard) = shared.lock() {
+                    guard.active_count = payload.active_count;
+                    guard.enabled = payload.enabled;
+                    guard.running = payload.running;
+                    guard.error_count = error_count;
+                    handles.sync_from_state(&guard);
+                }
+            }
+        }
+    }
+
+    // 2. Poll local desktop events queue for native OS notifications.
+    let events_url = match last_event_id {
+        None => format!("{}/api/events?since_id=0&limit=1", base),
+        Some(since) => format!("{}/api/events?since_id={}&limit=20", base, since),
+    };
+    if let Ok(resp) = client
+        .get(&events_url)
+        .header("X-Monitor-Desktop-Token", &token)
+        .send()
+        .await
+    {
+        if resp.status().is_success() {
+            if let Ok(payload) = resp.json::<DesktopEventsResponse>().await {
+                if last_event_id.is_none() {
+                    if let Ok(mut guard) = shared.lock() {
+                        guard.last_event_id = Some(payload.latest_event_id);
+                    }
+                    return;
+                }
+
+                let prev_id = last_event_id.unwrap_or(0);
+                let main_focused = app
+                    .get_webview_window(MAIN_LABEL)
+                    .and_then(|w| w.is_focused().ok())
+                    .unwrap_or(false);
+
+                if !payload.events.is_empty() {
+                    for ev in &payload.events {
+                        let title = if ev.title.trim().is_empty() {
+                            "OpenReview Tracker".to_string()
+                        } else {
+                            ev.title.clone()
+                        };
+                        let body = truncate_chars(ev.body.trim(), 220);
+                        let _ = app
+                            .notification()
+                            .builder()
+                            .title(title)
+                            .body(body)
+                            .show();
+                    }
+                }
+
+                if let Ok(mut guard) = shared.lock() {
+                    if payload.latest_event_id > prev_id {
+                        guard.last_event_id = Some(payload.latest_event_id);
+                    }
+                    if !payload.events.is_empty() && !main_focused {
+                        guard.unread_count = guard.unread_count.saturating_add(payload.events.len());
+                        handles.sync_from_state(&guard);
+                    }
+                }
+            }
+        }
+    }
+}
+
+fn spawn_polling_loop(
+    app: AppHandle,
+    client: reqwest::Client,
+    shared: Arc<Mutex<DesktopState>>,
+    handles: TrayHandles,
+) {
+    tauri::async_runtime::spawn(async move {
+        let mut ticker = tokio::time::interval(Duration::from_secs(10));
+        loop {
+            ticker.tick().await;
+            poll_sidecar_once(&app, &client, &shared, &handles).await;
+        }
+    });
+}
+
+fn load_tray_icon() -> tauri::Result<Image<'static>> {
+    #[cfg(target_os = "macos")]
+    {
+        Image::from_bytes(include_bytes!("../icons/tray-template.png"))
+    }
+    #[cfg(not(target_os = "macos"))]
+    {
+        Image::from_bytes(include_bytes!("../icons/tray-color.png"))
+    }
+}
+
+async fn check_github_release_fallback(
+    client: &reqwest::Client,
+    current_version: &str,
+    repo_slug: &str,
+) -> UpdateCheckResponse {
+    let releases_page = format!("https://github.com/{}/releases", repo_slug);
+    let api_url = format!("https://api.github.com/repos/{}/releases/latest", repo_slug);
+
+    let resp = match client
+        .get(&api_url)
+        .header("Accept", "application/vnd.github+json")
+        .header(
+            "User-Agent",
+            format!("OpenReview-Tracker/{}", current_version),
+        )
+        .send()
+        .await
+    {
+        Ok(r) => r,
+        Err(err) => {
+            return UpdateCheckResponse {
+                status: "error".into(),
+                current_version: current_version.into(),
+                latest_version: None,
+                update_available: false,
+                can_auto_install: false,
+                repo_slug: repo_slug.into(),
+                release_url: releases_page,
+                release_notes: String::new(),
+                published_at: None,
+                error: Some(format!("Unable to reach GitHub Releases: {}", err)),
+            };
+        }
+    };
+
+    if resp.status().as_u16() == 404 {
+        return UpdateCheckResponse {
+            status: "up_to_date".into(),
+            current_version: current_version.into(),
+            latest_version: Some(current_version.into()),
+            update_available: false,
+            can_auto_install: false,
+            repo_slug: repo_slug.into(),
+            release_url: releases_page,
+            release_notes: String::new(),
+            published_at: None,
+            error: None,
+        };
+    }
+
+    if !resp.status().is_success() {
+        return UpdateCheckResponse {
+            status: "error".into(),
+            current_version: current_version.into(),
+            latest_version: None,
+            update_available: false,
+            can_auto_install: false,
+            repo_slug: repo_slug.into(),
+            release_url: releases_page,
+            release_notes: String::new(),
+            published_at: None,
+            error: Some(format!("GitHub Releases returned HTTP {}", resp.status().as_u16())),
+        };
+    }
+
+    match resp.json::<GithubReleaseResponse>().await {
+        Ok(rel) => {
+            let raw_tag = if !rel.tag_name.trim().is_empty() {
+                rel.tag_name.trim()
+            } else {
+                rel.name.trim()
+            };
+            let latest = raw_tag.trim_start_matches('v').trim_start_matches('V');
+            let latest_clean = if latest.is_empty() { current_version } else { latest };
+            let newer = !raw_tag.is_empty() && is_newer_version(latest_clean, current_version);
+            let url = if rel.html_url.trim().is_empty() {
+                releases_page
+            } else {
+                rel.html_url.trim().to_string()
+            };
+            UpdateCheckResponse {
+                status: if newer { "update_available" } else { "up_to_date" }.into(),
+                current_version: current_version.into(),
+                latest_version: Some(latest_clean.into()),
+                update_available: newer,
+                can_auto_install: false,
+                repo_slug: repo_slug.into(),
+                release_url: url,
+                release_notes: truncate_chars(rel.body.trim(), 4000),
+                published_at: rel.published_at,
+                error: None,
+            }
+        }
+        Err(err) => UpdateCheckResponse {
+            status: "error".into(),
+            current_version: current_version.into(),
+            latest_version: None,
+            update_available: false,
+            can_auto_install: false,
+            repo_slug: repo_slug.into(),
+            release_url: releases_page,
+            release_notes: String::new(),
+            published_at: None,
+            error: Some(format!("Failed to parse GitHub Releases payload: {}", err)),
+        },
+    }
+}
+
+#[tauri::command]
+fn open_main_window(
+    app: AppHandle,
+    shared: tauri::State<'_, Arc<Mutex<DesktopState>>>,
+    handles: tauri::State<'_, TrayHandles>,
+    route: Option<String>,
+) {
+    show_main_window(&app, shared.inner(), handles.inner(), route);
+}
+
+#[tauri::command]
+fn hide_tray_popover(app: AppHandle) {
+    if let Some(popover) = app.get_webview_window(POPOVER_LABEL) {
+        let _ = popover.hide();
+    }
+}
+
+#[tauri::command]
+async fn quit_app(
+    app: AppHandle,
+    shared: tauri::State<'_, Arc<Mutex<DesktopState>>>,
+) -> Result<(), String> {
+    kill_sidecar_async(&app, shared.inner()).await;
+    app.exit(0);
+    Ok(())
+}
+
+#[tauri::command]
+fn get_desktop_info(app: AppHandle) -> DesktopInfoResponse {
+    let autostart_enabled = app.autolaunch().is_enabled().unwrap_or(false);
+    DesktopInfoResponse {
+        version: env!("CARGO_PKG_VERSION").to_string(),
+        platform: std::env::consts::OS.to_string(),
+        arch: std::env::consts::ARCH.to_string(),
+        autostart_enabled,
+        updater_configured: updater_pubkey().is_some(),
+        repo_slug: github_repo_slug().to_string(),
+    }
+}
+
+#[tauri::command]
+fn set_autostart(app: AppHandle, enabled: bool) -> Result<AutostartResponse, String> {
+    if enabled {
+        app.autolaunch()
+            .enable()
+            .map_err(|e| format!("Failed to enable launch at login: {}", e))?;
+    } else {
+        app.autolaunch()
+            .disable()
+            .map_err(|e| format!("Failed to disable launch at login: {}", e))?;
+    }
+    let actual = app.autolaunch().is_enabled().unwrap_or(enabled);
+    Ok(AutostartResponse { enabled: actual })
+}
+
+#[tauri::command]
+async fn check_for_updates(
+    app: AppHandle,
+    client: tauri::State<'_, reqwest::Client>,
+    pending: tauri::State<'_, PendingUpdateState>,
+) -> Result<UpdateCheckResponse, String> {
+    let current = env!("CARGO_PKG_VERSION");
+    let repo_slug = github_repo_slug();
+    let releases_page = format!("https://github.com/{}/releases", repo_slug);
+
+    if let Some(pubkey) = updater_pubkey() {
+        let endpoint_str = updater_endpoint_url(repo_slug);
+        if let Ok(endpoint_url) = Url::parse(&endpoint_str) {
+            if let Ok(builder) = app
+                .updater_builder()
+                .pubkey(pubkey)
+                .endpoints(vec![endpoint_url])
+            {
+                if let Ok(updater) = builder.build() {
+                    match updater.check().await {
+                        Ok(Some(update)) => {
+                            let latest = update.version.clone();
+                            let notes = update.body.clone().unwrap_or_default();
+                            let published = update.date.map(|d| d.to_string());
+                            let mut guard = pending.0.lock().await;
+                            *guard = Some(update);
+                            return Ok(UpdateCheckResponse {
+                                status: "update_available".into(),
+                                current_version: current.into(),
+                                latest_version: Some(latest),
+                                update_available: true,
+                                can_auto_install: true,
+                                repo_slug: repo_slug.into(),
+                                release_url: releases_page,
+                                release_notes: truncate_chars(notes.trim(), 4000),
+                                published_at: published,
+                                error: None,
+                            });
+                        }
+                        Ok(None) => {
+                            let mut guard = pending.0.lock().await;
+                            *guard = None;
+                            return Ok(UpdateCheckResponse {
+                                status: "up_to_date".into(),
+                                current_version: current.into(),
+                                latest_version: Some(current.into()),
+                                update_available: false,
+                                can_auto_install: false,
+                                repo_slug: repo_slug.into(),
+                                release_url: releases_page,
+                                release_notes: String::new(),
+                                published_at: None,
+                                error: None,
+                            });
+                        }
+                        Err(_) => {
+                            // Fall through to GitHub Releases API check when latest.json is missing.
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    Ok(check_github_release_fallback(client.inner(), current, repo_slug).await)
+}
+
+#[tauri::command]
+async fn install_update(
+    app: AppHandle,
+    shared: tauri::State<'_, Arc<Mutex<DesktopState>>>,
+    pending: tauri::State<'_, PendingUpdateState>,
+) -> Result<(), String> {
+    let update = {
+        let mut guard = pending.0.lock().await;
+        guard.take()
+    };
+    let Some(update) = update else {
+        return Err("No pending signed update available to install.".into());
+    };
+
+    let progress_app = app.clone();
+    let mut downloaded: u64 = 0;
+    update
+        .download_and_install(
+            move |chunk_len, content_len| {
+                downloaded = downloaded.saturating_add(chunk_len as u64);
+                let total = content_len.unwrap_or(0);
+                if let Some(win) = progress_app.get_webview_window(MAIN_LABEL) {
+                    let js = format!(
+                        "window.dispatchEvent(new CustomEvent('orm-update-progress', {{ detail: {{ downloaded: {}, total: {} }} }}));",
+                        downloaded, total
+                    );
+                    let _ = win.eval(&js);
+                }
+            },
+            || {},
+        )
+        .await
+        .map_err(|e| format!("Failed to download and install update: {}", e))?;
+
+    kill_sidecar_async(&app, shared.inner()).await;
+    app.restart();
+}
+
+#[tauri::command]
+fn open_external_url(url: String) -> Result<(), String> {
+    let trimmed = url.trim();
+    if !(trimmed.starts_with("https://") || trimmed.starts_with("http://")) {
+        return Err("Only http/https URLs are supported.".into());
+    }
+    #[cfg(target_os = "macos")]
+    {
+        std::process::Command::new("open")
+            .arg(trimmed)
+            .spawn()
+            .map_err(|e| e.to_string())?;
+    }
+    #[cfg(target_os = "windows")]
+    {
+        use std::os::windows::process::CommandExt;
+        const CREATE_NO_WINDOW: u32 = 0x0800_0000;
+        std::process::Command::new("cmd")
+            .args(["/C", "start", "", trimmed])
+            .creation_flags(CREATE_NO_WINDOW)
+            .spawn()
+            .map_err(|e| e.to_string())?;
+    }
+    #[cfg(all(unix, not(target_os = "macos")))]
+    {
+        std::process::Command::new("xdg-open")
+            .arg(trimmed)
+            .spawn()
+            .map_err(|e| e.to_string())?;
+    }
+    Ok(())
+}
+
+#[cfg_attr(mobile, tauri::mobile_entry_point)]
+pub fn run() {
+    let labels = detect_labels();
+    let token = generate_desktop_token();
+    let shared = Arc::new(Mutex::new(DesktopState::new(token.clone(), labels)));
+    let http_client = reqwest::Client::builder()
+        .timeout(Duration::from_secs(8))
+        .build()
+        .expect("failed to build HTTP client");
+
+    let shared_setup = Arc::clone(&shared);
+    let shared_exit = Arc::clone(&shared);
+    let client_setup = http_client.clone();
+
+    let app = tauri::Builder::default()
+        .plugin(tauri_plugin_notification::init())
+        .plugin(tauri_plugin_autostart::init(
+            MacosLauncher::LaunchAgent,
+            None,
+        ))
+        .plugin(tauri_plugin_updater::Builder::new().build())
+        .manage(http_client)
+        .manage(SidecarHandle(AsyncMutex::new(None)))
+        .manage(PendingUpdateState(AsyncMutex::new(None)))
+        .invoke_handler(tauri::generate_handler![
+            open_main_window,
+            hide_tray_popover,
+            quit_app,
+            get_desktop_info,
+            set_autostart,
+            check_for_updates,
+            install_update,
+            open_external_url,
+        ])
+        .setup(move |app| {
+            let app_handle = app.handle().clone();
+
+            // Compact native right-click context menu (left click opens our custom React Popover!).
+            let open_item = MenuItem::with_id(app, MENU_OPEN_ID, labels.open, true, None::<&str>)?;
+            let sync_item = MenuItem::with_id(app, MENU_SYNC_ID, labels.sync_now, true, None::<&str>)?;
+            let sep = PredefinedMenuItem::separator(app)?;
+            let quit_item = MenuItem::with_id(app, MENU_QUIT_ID, labels.quit, true, None::<&str>)?;
+
+            let menu = Menu::with_items(app, &[&open_item, &sync_item, &sep, &quit_item])?;
+
+            let tray_icon = load_tray_icon()?;
+            #[cfg(target_os = "macos")]
+            let tray_builder = TrayIconBuilder::with_id(TRAY_ID)
+                .icon_templated(tray_icon)
+                .tooltip("OpenReview Tracker")
+                .menu(&menu)
+                .show_menu_on_left_click(false);
+
+            #[cfg(not(target_os = "macos"))]
+            let tray_builder = TrayIconBuilder::with_id(TRAY_ID)
+                .icon(tray_icon)
+                .tooltip("OpenReview Tracker")
+                .menu(&menu)
+                .show_menu_on_left_click(false);
+
+            let tray = tray_builder.build(app)?;
+            let handles = TrayHandles {
+                open_item,
+                tray: tray.clone(),
+            };
+
+            app.manage(handles.clone());
+            app.manage(Arc::clone(&shared_setup));
+
+            // Wire right-click menu actions.
+            let menu_shared = Arc::clone(&shared_setup);
+            let menu_handles = handles.clone();
+            let menu_client = client_setup.clone();
+            app.on_menu_event(move |app, event| match event.id().as_ref() {
+                MENU_OPEN_ID => {
+                    show_main_window(app, &menu_shared, &menu_handles, None);
+                }
+                MENU_SYNC_ID => {
+                    let c = menu_client.clone();
+                    let s = Arc::clone(&menu_shared);
+                    let h = menu_handles.clone();
+                    let a = app.clone();
+                    tauri::async_runtime::spawn(async move {
+                        post_sidecar_action(&c, &s, "/api/check-now").await;
+                        poll_sidecar_once(&a, &c, &s, &h).await;
+                    });
+                }
+                MENU_QUIT_ID => {
+                    terminate_sidecar_sync(&menu_shared);
+                    app.exit(0);
+                }
+                _ => {}
+            });
+
+            // Left-click tray icon toggles the rich status Popover positioned below/above the icon.
+            let click_shared = Arc::clone(&shared_setup);
+            tray.on_tray_icon_event(move |tray_icon, event| {
+                if let TrayIconEvent::Click {
+                    button: MouseButton::Left,
+                    button_state: MouseButtonState::Up,
+                    rect,
+                    ..
+                } = event
+                {
+                    toggle_tray_popover(tray_icon.app_handle(), &click_shared, rect);
+                }
+            });
+
+            // Auto-hide tray popover whenever it loses focus (native macOS Menu Bar behavior).
+            if let Some(popover) = app.get_webview_window(POPOVER_LABEL) {
+                let pop_app = app_handle.clone();
+                let pop_shared = Arc::clone(&shared_setup);
+                popover.on_window_event(move |event| match event {
+                    WindowEvent::Focused(false) => {
+                        if let Ok(mut guard) = pop_shared.lock() {
+                            guard.last_popover_blur = Some(Instant::now());
+                        }
+                        if let Some(win) = pop_app.get_webview_window(POPOVER_LABEL) {
+                            let _ = win.hide();
+                        }
+                    }
+                    WindowEvent::CloseRequested { api, .. } => {
+                        api.prevent_close();
+                        if let Some(win) = pop_app.get_webview_window(POPOVER_LABEL) {
+                            let _ = win.hide();
+                        }
+                    }
+                    _ => {}
+                });
+            }
+
+            // Intercept main window close button: hide to Menu Bar / System Tray instead of quitting.
+            if let Some(main_window) = app.get_webview_window(MAIN_LABEL) {
+                let win_app = app_handle.clone();
+                let focus_shared = Arc::clone(&shared_setup);
+                let focus_handles = handles.clone();
+                main_window.on_window_event(move |event| match event {
+                    WindowEvent::CloseRequested { api, .. } => {
+                        api.prevent_close();
+                        hide_to_tray(&win_app);
+                    }
+                    WindowEvent::Focused(true) => {
+                        if let Ok(mut guard) = focus_shared.lock() {
+                            if guard.unread_count > 0 {
+                                guard.unread_count = 0;
+                                focus_handles.sync_from_state(&guard);
+                            }
+                        }
+                    }
+                    _ => {}
+                });
+            }
+
+            // Resolve OS app data directory for encrypted settings & SQLite state.
+            let data_dir = app
+                .path()
+                .app_data_dir()
+                .unwrap_or_else(|_| std::env::temp_dir().join("OpenReviewTracker"));
+            let _ = std::fs::create_dir_all(&data_dir);
+            let data_dir_str = data_dir.to_string_lossy().to_string();
+
+            // Resolve and launch the zero-extraction --onedir Python sidecar executable.
+            let sidecar_exe = resolve_sidecar_executable(&app_handle)
+                .map_err(|e| std::io::Error::new(std::io::ErrorKind::NotFound, e))?;
+
+            let mut cmd = tokio::process::Command::new(&sidecar_exe);
+            if let Some(parent_dir) = sidecar_exe.parent() {
+                cmd.current_dir(parent_dir);
+            }
+            cmd.args([
+                "--desktop-mode",
+                "--host",
+                "127.0.0.1",
+                "--port",
+                "0",
+                "--data-dir",
+                &data_dir_str,
+            ])
+            .env("MONITOR_DESKTOP_MODE", "1")
+            .env("MONITOR_DESKTOP_TOKEN", &token)
+            .env("MONITOR_PORT", "0")
+            .env("MONITOR_DATA_DIR", &data_dir_str)
+            .stdout(Stdio::piped())
+            .stderr(Stdio::null())
+            .kill_on_drop(true);
+
+            #[cfg(windows)]
+            {
+                const CREATE_NO_WINDOW: u32 = 0x0800_0000;
+                cmd.creation_flags(CREATE_NO_WINDOW);
+            }
+
+            let mut child = cmd.spawn()?;
+            if let Ok(mut guard) = shared_setup.lock() {
+                guard.sidecar_pid = child.id();
+            }
+            let stdout = child.stdout.take();
+
+            let ready_app = app_handle.clone();
+            let ready_shared = Arc::clone(&shared_setup);
+            let ready_handles = handles.clone();
+            let ready_client = client_setup.clone();
+            let ready_token = token.clone();
+
+            tauri::async_runtime::spawn(async move {
+                if let Some(handle) = ready_app.try_state::<SidecarHandle>() {
+                    let mut guard = handle.0.lock().await;
+                    *guard = Some(child);
+                }
+
+                let Some(stdout) = stdout else { return };
+                let mut reader = BufReader::new(stdout).lines();
+                let mut polling_started = false;
+
+                while let Ok(Some(line)) = reader.next_line().await {
+                    let trimmed = line.trim();
+                    if let Some(json_str) = trimmed.strip_prefix(READY_PREFIX) {
+                        if let Ok(signal) = serde_json::from_str::<ReadySignal>(json_str) {
+                            if let Ok(mut guard) = ready_shared.lock() {
+                                guard.base_url = Some(signal.url.clone());
+                                ready_handles.sync_from_state(&guard);
+                            }
+                            let base = signal.url.trim_end_matches('/');
+                            let main_url_str = format!("{}/?desktop_token={}", base, ready_token);
+                            if let (Some(window), Ok(url)) =
+                                (ready_app.get_webview_window(MAIN_LABEL), Url::parse(&main_url_str))
+                            {
+                                let _ = window.navigate(url);
+                            }
+
+                            // Preload the hidden tray popover so the very first click opens instantaneously.
+                            let tray_url_str = format!("{}/tray?desktop_token={}", base, ready_token);
+                            if let (Some(popover), Ok(url)) =
+                                (ready_app.get_webview_window(POPOVER_LABEL), Url::parse(&tray_url_str))
+                            {
+                                let _ = popover.navigate(url);
+                            }
+
+                            if !polling_started {
+                                polling_started = true;
+                                spawn_polling_loop(
+                                    ready_app.clone(),
+                                    ready_client.clone(),
+                                    Arc::clone(&ready_shared),
+                                    ready_handles.clone(),
+                                );
+                            }
+                        }
+                    }
+                }
+            });
+
+            Ok(())
+        })
+        .build(tauri::generate_context!())
+        .expect("error while building OpenReview Tracker desktop app");
+
+    app.run(move |app_handle, event| match event {
+        RunEvent::Exit => {
+            terminate_sidecar_sync(&shared_exit);
+        }
+        #[cfg(target_os = "macos")]
+        RunEvent::Reopen {
+            has_visible_windows,
+            ..
+        } => {
+            if !has_visible_windows {
+                if let (Some(handles), Some(state)) = (
+                    app_handle.try_state::<TrayHandles>(),
+                    app_handle.try_state::<Arc<Mutex<DesktopState>>>(),
+                ) {
+                    show_main_window(app_handle, &state, &handles, None);
+                }
+            }
+        }
+        _ => {
+            let _ = app_handle;
+        }
+    });
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn en_labels() -> Labels {
+        Labels {
+            starting: "Starting local monitor…",
+            open: "Open OpenReview Tracker",
+            sync_now: "Sync All Papers Now",
+            quit: "Quit",
+            zh: false,
+        }
+    }
+
+    #[test]
+    fn generates_64_char_hex_token() {
+        let t1 = generate_desktop_token();
+        let t2 = generate_desktop_token();
+        assert_eq!(t1.len(), 64);
+        assert!(t1.chars().all(|c| c.is_ascii_hexdigit()));
+        assert_ne!(t1, t2);
+    }
+
+    #[test]
+    fn formats_singular_and_plural_status_labels() {
+        let mut st = DesktopState::new("tok".into(), en_labels());
+        assert_eq!(st.status_summary(), "Starting local monitor…");
+        st.base_url = Some("http://127.0.0.1:8766".into());
+        assert_eq!(st.status_summary(), "Idle · No active papers");
+
+        st.active_count = 1;
+        st.enabled = false;
+        assert_eq!(st.status_summary(), "Paused · 1 paper");
+
+        st.enabled = true;
+        st.running = true;
+        assert_eq!(st.status_summary(), "Monitoring 1 paper · OK");
+
+        st.error_count = 1;
+        assert_eq!(st.status_summary(), "Monitoring 1 paper · 1 error");
+
+        st.active_count = 3;
+        st.error_count = 2;
+        assert_eq!(st.status_summary(), "Monitoring 3 papers · 2 errors");
+
+        st.unread_count = 2;
+        assert_eq!(st.open_menu_label(), "Open OpenReview Tracker (2 new)");
+    }
+
+    #[test]
+    fn resolves_default_github_repo_and_updater_endpoint() {
+        assert_eq!(DEFAULT_GITHUB_REPO, "yudaleng/openreview-tracker");
+        assert_eq!(
+            updater_endpoint_url(DEFAULT_GITHUB_REPO),
+            "https://github.com/yudaleng/openreview-tracker/releases/latest/download/latest.json"
+        );
+    }
+
+    #[test]
+    fn computes_clamped_popover_position_for_macos_and_windows() {
+        // macOS top bar near right edge -> clamped inside monitor right margin.
+        let (x, y) = compute_popover_position(
+            1420.0, 0.0, 28.0, 24.0, 368.0, 476.0, 0.0, 0.0, 1440.0, 900.0, 8.0,
+        );
+        assert_eq!(x, 1064); // 1440 - 368 - 8
+        assert_eq!(y, 30); // 0 + 24 + 6
+
+        // macOS top bar centered -> centered directly under tray icon.
+        let (cx, cy) = compute_popover_position(
+            700.0, 0.0, 28.0, 24.0, 368.0, 476.0, 0.0, 0.0, 1440.0, 900.0, 8.0,
+        );
+        assert_eq!(cx, 530); // 714 - 184
+        assert_eq!(cy, 30);
+
+        // Windows bottom taskbar -> opens upward above tray icon.
+        let (wx, wy) = compute_popover_position(
+            1800.0, 1040.0, 32.0, 40.0, 368.0, 476.0, 0.0, 0.0, 1920.0, 1080.0, 8.0,
+        );
+        assert_eq!(wx, 1544);
+        assert_eq!(wy, 558); // 1040 - 476 - 6
+    }
+
+    #[test]
+    fn compares_semver_versions_correctly() {
+        assert!(is_newer_version("v0.2.0", "0.1.0"));
+        assert!(is_newer_version("0.1.1", "0.1.0"));
+        assert!(!is_newer_version("0.1.0", "0.1.0"));
+        assert!(!is_newer_version("0.0.9", "0.1.0"));
+        assert!(is_newer_version("0.1.0", "0.1.0-beta.1"));
+        assert!(!is_newer_version("0.1.0-beta.1", "0.1.0"));
+    }
+
+    #[test]
+    fn sanitizes_navigation_routes() {
+        assert_eq!(sanitize_route(Some("/papers/abc".into())), Some("/papers/abc".into()));
+        assert_eq!(sanitize_route(Some("/settings?tab=runtime".into())), Some("/settings?tab=runtime".into()));
+        assert_eq!(sanitize_route(Some("//evil.example".into())), None);
+        assert_eq!(sanitize_route(Some("https://evil.example".into())), None);
+    }
+
+    #[test]
+    fn truncates_unicode_safely() {
+        assert_eq!(truncate_chars("审稿人更新了评分", 4), "审稿人更…");
+        assert_eq!(truncate_chars("short", 10), "short");
+    }
+}

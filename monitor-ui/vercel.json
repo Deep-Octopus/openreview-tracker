@@ -1,0 +1,20 @@
+{
+  "$schema": "https://openapi.vercel.sh/vercel.json",
+  "framework": "vite",
+  "buildCommand": "npm run typecheck && npx vite build --outDir dist",
+  "outputDirectory": "dist",
+  "rewrites": [
+    {
+      "source": "/api/:path*",
+      "destination": "https://your-tracker-backend.onrender.com/api/:path*"
+    },
+    {
+      "source": "/health",
+      "destination": "https://your-tracker-backend.onrender.com/health"
+    },
+    {
+      "source": "/((?!api/|assets/|health$).*)",
+      "destination": "/index.html"
+    }
+  ]
+}

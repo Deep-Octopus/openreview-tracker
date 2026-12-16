@@ -1,0 +1,27 @@
+[package]
+name = "openreview-tracker-desktop"
+version = "0.1.0"
+description = "Native Menu Bar / System Tray desktop console for OpenReview Tracker"
+authors = ["OpenReview Tracker Contributors"]
+license = "MIT"
+edition = "2021"
+rust-version = "1.77"
+
+[lib]
+name = "openreview_tracker_desktop_lib"
+crate-type = ["staticlib", "cdylib", "rlib"]
+
+[build-dependencies]
+tauri-build = { version = "2", features = [] }
+
+[dependencies]
+tauri = { version = "2", features = ["tray-icon", "image-png", "macos-private-api"] }
+tauri-plugin-notification = "2"
+tauri-plugin-autostart = "2"
+tauri-plugin-updater = "2"
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+reqwest = { version = "0.12", default-features = false, features = ["json", "http2", "charset", "rustls-tls"] }
+tokio = { version = "1", features = ["time", "sync", "process", "io-util"] }
+rand = "0.8"
+url = "2"

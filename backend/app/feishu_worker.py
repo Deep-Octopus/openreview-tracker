@@ -1,0 +1,807 @@
+"""Headless single-process monitor with a durable SQLite notification outbox."""
+import base64
+from contextlib import redirect_stdout
+import hashlib
+import hmac
+import inspect
+import json
+import logging
+import os
+from pathlib import Path
+import re
+import sqlite3
+import threading
+import time
+from urllib.parse import parse_qs, urlparse
+from urllib.request import Request, urlopen
+
+from .feishu_cards import baseline_card, decode_card, encode_card, test_card, update_cards
+from .platform_compat import (
+    adjust_schedules_after_wake,
+    alarm_guard,
+    detect_sleep_wake,
+    install_signal_handlers,
+)
+
+log = logging.getLogger("monitor")
+stop = threading.Event()
+notification_ready = threading.Event()
+
+
+def canonical(value):
+    return json.dumps(value, sort_keys=True, ensure_ascii=False, separators=(",", ":"))
+
+
+def paper_id(value):
+    value = value.strip()
+    if value.startswith("https://openreview.net/"):
+        value = parse_qs(urlparse(value).query).get("id", [""])[0]
+    if not re.fullmatch(r"[A-Za-z0-9_-]+", value):
+        raise ValueError("Invalid paper ID or OpenReview URL")
+    return value
+
+
+def normalize(note):
+    """Track visible content, note kind and edit dates; ignore volatile API details."""
+    return {k: note[k] for k in (
+        "id", "content", "invitations", "invitation", "signatures", "replyto",
+        "mdate", "tmdate", "ddate",
+    ) if k in note}
+
+
+def fetch_snapshot(pid, with_context=False, *, credentials=None, allow_login=True):
+    # The SDK prints response bodies on retries; these can contain private data.
+    with open(os.devnull, "w") as quiet, redirect_stdout(quiet):
+        return _fetch_snapshot(pid, with_context, credentials=credentials, allow_login=allow_login)
+
+
+def _fetch_snapshot(pid, with_context=False, *, credentials=None, allow_login=True):
+    # Reuse each account's encrypted session; read authentication errors refresh it once.
+    from .openreview_sessions import ReadClient
+    from .monitor_accounts import credentials_for_paper
+    if credentials is None:
+        username, password = credentials_for_paper(pid)
+    else:
+        username, password = credentials
+    client = ReadClient(
+        username=username,
+        password=password,
+        interactive=False,
+        allow_login=allow_login,
+    )
+    root = client.get_note(pid)
+    if root.forum != pid:
+        raise ValueError("Configure the submission forum ID, not a reply ID")
+    notes = client.get_all_notes(forum=pid)
+    notes_by_id = {n.id: normalize(n.to_json()) for n in notes}
+    notes_by_id[root.id] = normalize(root.to_json())
+    return (notes_by_id, client, root) if with_context else notes_by_id
+
+
+def _supports_credential_fetch():
+    """Respect legacy 2-arg test stubs on fetch_snapshot without bypassing them to live network."""
+    try:
+        sig = inspect.signature(fetch_snapshot)
+    except (TypeError, ValueError):
+        return False
+    return "credentials" in sig.parameters or any(
+        p.kind == inspect.Parameter.VAR_KEYWORD for p in sig.parameters.values()
+    )
+
+
+def _fetch_for_failover(pid, creds, allow_login):
+    return fetch_snapshot(pid, with_context=True, credentials=creds, allow_login=allow_login)
+
+
+def describe_change(pid, before, after):
+    lines = ["OpenReview Tracker｜论文有更新", f"论文：{pid}"]
+    for nid, note in sorted(after.items()):
+        old = before.get(nid)
+        if old == note:
+            continue
+        kind = "/".join(note.get("invitations") or [note.get("invitation", "Note")])
+        lines.append(f"{'新增' if old is None else '修改'}：{kind.split('/')[-1]} ({nid})")
+        content = note.get("content", {})
+        old_content = (old or {}).get("content", {})
+        for key, raw in content.items():
+            if old is not None and old_content.get(key) == raw:
+                continue
+            val = raw.get("value") if isinstance(raw, dict) else raw
+            old_val = old_content.get(key)
+            if isinstance(old_val, dict):
+                old_val = old_val.get("value")
+            prefix = f"{old_val} → " if old is not None and old_val is not None else ""
+            lines.append(f"  {key}: {prefix}{str(val)[:350]}")
+        if old:
+            removed = sorted(set(old_content) - set(content))
+            if removed:
+                lines.append("  移除字段：" + ", ".join(removed))
+    for nid in sorted(set(before) - set(after)):
+        lines.append(f"不再可见：{nid}（可能是删除或权限变化）")
+    # Keep below Feishu's message size limit, including Chinese UTF-8 text.
+    body = "\n".join(lines)
+    if len(body) > 5000:
+        body = body[:5000] + "\n…更多内容请查看原文"
+    return body + f"\nhttps://openreview.net/forum?id={pid}"
+
+
+def send_feishu(message):
+    webhook = os.environ["FEISHU_WEBHOOK_URL"]
+    payload = {"msg_type": "interactive", "card": decode_card(message)}
+    secret = os.getenv("FEISHU_SECRET", "")
+    if secret:
+        timestamp = str(int(time.time()))
+        key = f"{timestamp}\n{secret}".encode()
+        payload.update(timestamp=timestamp, sign=base64.b64encode(
+            hmac.new(key, b"", hashlib.sha256).digest()).decode())
+    request = Request(webhook, data=json.dumps(payload, ensure_ascii=False).encode(),
+                      headers={"Content-Type": "application/json"}, method="POST")
+    try:
+        with urlopen(request, timeout=20) as response:
+            result = json.load(response)
+    except Exception:
+        # Never include the request URL, credentials or review content in logs.
+        raise RuntimeError("Feishu transport failed") from None
+    code = result.get("code", result.get("StatusCode"))
+    if code != 0:
+        raise RuntimeError(f"Feishu rejected message (code={code})")
+
+
+def _ensure_outbox_columns(db):
+    cols = {row[1] for row in db.execute("PRAGMA table_info(outbox)").fetchall()}
+    if "channel_id" not in cols:
+        db.execute("ALTER TABLE outbox ADD COLUMN channel_id TEXT NOT NULL DEFAULT ''")
+    if "reminder_id" not in cols:
+        db.execute("ALTER TABLE outbox ADD COLUMN reminder_id TEXT")
+
+
+def connect(path):
+    Path(path).parent.mkdir(parents=True, exist_ok=True)
+    db = sqlite3.connect(path)
+    db.execute("PRAGMA journal_mode=WAL")
+    db.executescript("""
+        CREATE TABLE IF NOT EXISTS snapshots (paper TEXT PRIMARY KEY, body TEXT NOT NULL);
+        CREATE TABLE IF NOT EXISTS outbox (
+            id INTEGER PRIMARY KEY, body TEXT NOT NULL, attempts INTEGER NOT NULL DEFAULT 0,
+            next_try REAL NOT NULL DEFAULT 0, channel_id TEXT NOT NULL DEFAULT '',
+            reminder_id TEXT
+        );
+        CREATE TABLE IF NOT EXISTS meta (key TEXT PRIMARY KEY, value REAL NOT NULL);
+        CREATE TABLE IF NOT EXISTS checks (
+            paper TEXT PRIMARY KEY, last_success REAL, failures INTEGER NOT NULL DEFAULT 0
+        );
+        CREATE TABLE IF NOT EXISTS resync_flags (
+            paper TEXT PRIMARY KEY, mode TEXT NOT NULL DEFAULT 'silent', created_at REAL NOT NULL DEFAULT 0
+        );
+    """)
+    _ensure_outbox_columns(db)
+    from .paper_progress import initialize
+    initialize(db)
+    from .check_diagnostics import initialize as initialize_diagnostics
+    initialize_diagnostics(db)
+    from .milestone_reminders import initialize as initialize_reminders
+    initialize_reminders(db)
+    from .account_failover import initialize as initialize_failover
+    initialize_failover(db)
+    from .notifiers import initialize_desktop_events
+    initialize_desktop_events(db)
+    from .score_history import initialize as initialize_score_history
+    initialize_score_history(db)
+    return db
+
+
+def _score_context(db, pid, snapshot):
+    """Safely load cached score schemas and optional per-venue score preferences."""
+    from .paper_probe import metadata_from_note
+    from .paper_progress import canonical_venue, load_score_schemas
+    venue = canonical_venue(metadata_from_note(snapshot.get(pid) or {}).get("venue_id"))
+    schemas = load_score_schemas(db, pid, venue)
+    venue_prefs = None
+    directory = os.getenv("MONITOR_SETTINGS_DIR")
+    if directory and venue:
+        try:
+            from cryptography.fernet import Fernet
+            root = Path(directory)
+            cfg = json.loads(Fernet((root / "settings.key").read_bytes()).decrypt(
+                (root / "settings.enc").read_bytes())).get("config", {})
+            venue_prefs = (cfg.get("venue_score_prefs") or {}).get(venue)
+        except Exception:
+            venue_prefs = None
+    return schemas, venue_prefs
+
+
+def set_silent_resync(db, pid, now=None):
+    with db:
+        db.execute(
+            "INSERT OR REPLACE INTO resync_flags(paper, mode, created_at) VALUES (?, 'silent', ?)",
+            (pid, time.time() if now is None else now),
+        )
+
+
+def clear_silent_resync(db, pid):
+    with db:
+        db.execute("DELETE FROM resync_flags WHERE paper=?", (pid,))
+
+
+def has_silent_resync(db, pid):
+    try:
+        row = db.execute("SELECT mode FROM resync_flags WHERE paper=?", (pid,)).fetchone()
+        return bool(row and row[0] == "silent")
+    except sqlite3.OperationalError:
+        return False
+
+
+def pending_silent_resyncs(db):
+    try:
+        return {row[0] for row in db.execute("SELECT paper FROM resync_flags WHERE mode='silent'").fetchall()}
+    except sqlite3.OperationalError:
+        return set()
+
+
+def _classify_desktop_event_kind(before, after, cards):
+    if not before:
+        return "baseline"
+    from .paper_details import note_kind
+    has_decision = False
+    has_meta = False
+    has_new_review = False
+    for nid, note in after.items():
+        if before.get(nid) == note:
+            continue
+        kind = note_kind(note)
+        if kind == "decision":
+            has_decision = True
+        elif kind == "meta_review":
+            has_meta = True
+        elif kind in {"review", "ai_review"} and nid not in before:
+            has_new_review = True
+    if has_decision:
+        return "decision"
+    if has_meta:
+        return "meta_review"
+    if any("评分更新" in ((c.get("header") or {}).get("title") or {}).get("content", "") for c in cards if isinstance(c, dict)):
+        return "score_change"
+    if has_new_review:
+        return "new_review"
+    return "discussion"
+
+
+def _target_channel_ids(channels=None):
+    if channels is not None:
+        ids = [ch["id"] for ch in channels if ch.get("enabled", True) and ch.get("id")]
+        return ids or [""]
+    if os.getenv("MONITOR_SETTINGS_DIR"):
+        from .notifiers import load_runtime_channels
+        enabled = load_runtime_channels()
+        if enabled:
+            return [ch["id"] for ch in enabled]
+    return [""]
+
+
+def enqueue_messages(
+    db,
+    messages,
+    *,
+    channels=None,
+    reminder_id=None,
+    record_desktop=True,
+    desktop_paper_id="",
+    desktop_kind="",
+    desktop_route="",
+):
+    """Insert encoded messages into outbox (isolated per enabled channel) and desktop_events."""
+    channel_ids = _target_channel_ids(channels)
+    rows = []
+    for body in messages:
+        for cid in channel_ids:
+            rows.append((body, cid, reminder_id))
+    first_oid = None
+    for body, cid, rid in rows:
+        cur = db.execute(
+            "INSERT INTO outbox(body, channel_id, reminder_id) VALUES (?, ?, ?)",
+            (body, cid, rid),
+        )
+        if first_oid is None:
+            first_oid = cur.lastrowid
+    if record_desktop and messages:
+        from .notifiers import record_desktop_event_from_message
+        record_desktop_event_from_message(
+            db,
+            messages[0],
+            paper_id=desktop_paper_id,
+            kind=desktop_kind,
+            route=desktop_route,
+            commit=False,
+        )
+    return first_oid
+
+
+def observe(db, pid, snapshot, *, silent=False):
+    if pid not in snapshot or not all(isinstance(n, dict) and n.get("id") == k
+                                     for k, n in snapshot.items()):
+        raise ValueError("Incomplete or invalid snapshot")
+    row = db.execute("SELECT body FROM snapshots WHERE paper=?", (pid,)).fetchone()
+    body = canonical(snapshot)
+    silent_flag = has_silent_resync(db, pid)
+    previous_snapshot = json.loads(row[0]) if row else None
+    if silent or silent_flag:
+        changed = row is None or row[0] != body
+        schemas, venue_prefs = _score_context(db, pid, snapshot) if changed else (None, None)
+        with db:
+            if changed:
+                from .score_history import record_snapshot_score_changes
+                record_snapshot_score_changes(db, pid, previous_snapshot, snapshot, schemas=schemas, venue_prefs=venue_prefs)
+            db.execute("INSERT OR REPLACE INTO snapshots VALUES (?,?)", (pid, body))
+            db.execute("DELETE FROM resync_flags WHERE paper=?", (pid,))
+        return {"changed": changed, "notified": False, "silent_resync": True}
+    if row and row[0] == body:
+        return {"changed": False, "notified": False, "silent_resync": False}
+    schemas, venue_prefs = _score_context(db, pid, snapshot)
+    with db:
+        if previous_snapshot is not None:
+            cards = update_cards(pid, previous_snapshot, snapshot, schemas=schemas, venue_prefs=venue_prefs)
+        else:
+            cards = [baseline_card(pid, snapshot, schemas=schemas, venue_prefs=venue_prefs)]
+        from .score_history import record_snapshot_score_changes
+        record_snapshot_score_changes(db, pid, previous_snapshot, snapshot, schemas=schemas, venue_prefs=venue_prefs)
+        # Commit snapshot and notification together. Failed sends remain in outbox.
+        encoded = [encode_card(c) for c in cards]
+        desktop_kind = _classify_desktop_event_kind(previous_snapshot, snapshot, cards)
+        enqueue_messages(
+            db,
+            encoded,
+            desktop_paper_id=pid,
+            desktop_kind=desktop_kind,
+            desktop_route=f"/papers/{pid}",
+        )
+        db.execute("INSERT OR REPLACE INTO snapshots VALUES (?,?)", (pid, body))
+    notification_ready.set()
+    return {"changed": True, "notified": True, "silent_resync": False}
+
+
+def check_paper_once(db, pid, *, silent=False, refresh_calendar=True):
+    """Fetch a single paper, update snapshot/checks/progress in SQLite, and return sync metadata."""
+    from .account_failover import (
+        attempt_account_failover,
+        clear_failover_cooldown,
+        is_failover_eligible_error,
+    )
+    from .check_diagnostics import details, record, resolved
+    now = time.time()
+    failover_meta = None
+    try:
+        try:
+            snapshot, client, root = fetch_snapshot(pid, with_context=True)
+        except Exception as primary_exc:
+            primary_error = details(primary_exc)
+            failover_result = None
+            if is_failover_eligible_error(primary_error) and _supports_credential_fetch():
+                failover_result = attempt_account_failover(
+                    db,
+                    pid,
+                    primary_error,
+                    fetcher=_fetch_for_failover,
+                    now=now,
+                )
+            if failover_result is None:
+                raise
+            snapshot = failover_result["snapshot"]
+            client = failover_result["client"]
+            root = failover_result["root"]
+            failover_meta = failover_result["failover"]
+        outcome = observe(db, pid, snapshot, silent=silent)
+        checked_at = time.time()
+        with db:
+            db.execute("INSERT OR REPLACE INTO checks VALUES (?, ?, 0)", (pid, checked_at))
+            resolved(db, pid, checked_at)
+            clear_failover_cooldown(db, pid)
+        if refresh_calendar:
+            try:
+                from .paper_progress import refresh_progress
+                refresh_progress(db, pid, client, root, now=checked_at)
+            except Exception:
+                log.warning("Progress metadata refresh failed for %s; retaining previous calendar", pid)
+        summary = {
+            "paper_id": pid,
+            "checked_at": checked_at,
+            "visible_notes": len(snapshot),
+            **outcome,
+        }
+        if failover_meta:
+            summary["account_failover"] = failover_meta
+        return summary
+    except Exception as exc:
+        error = details(exc)
+        row = db.execute("SELECT failures FROM checks WHERE paper=?", (pid,)).fetchone()
+        failures = (row[0] if row else 0) + 1
+        with db:
+            db.execute(
+                "INSERT INTO checks(paper, failures) VALUES (?, ?) "
+                "ON CONFLICT(paper) DO UPDATE SET failures=excluded.failures",
+                (pid, failures),
+            )
+            record(db, pid, error, now)
+        raise
+
+
+def _deliver_single_channel(db, channel_id, send_fn, now, realtime):
+    from .milestone_reminders import expire_before_send, mark_sent
+    rows = db.execute(
+        "SELECT id, body, attempts, next_try, reminder_id FROM outbox "
+        "WHERE channel_id=? ORDER BY id LIMIT 20",
+        (channel_id,),
+    ).fetchall()
+    for oid, body, attempts, next_try, reminder_id in rows:
+        if realtime:
+            now = time.time()
+        if stop.is_set():
+            break
+        if expire_before_send(db, oid, now, reminder_id=reminder_id):
+            continue
+        if next_try > now:
+            break
+        try:
+            send_fn(body)
+        except Exception:
+            with db:
+                db.execute(
+                    "UPDATE outbox SET attempts=?, next_try=? WHERE id=?",
+                    (attempts + 1, now + min(3600, 30 * 2 ** min(attempts, 7)), oid),
+                )
+            log.warning("Notification delivery failed for channel %s; queued message %s will retry", channel_id or "default", oid)
+            break
+        with db:
+            db.execute("DELETE FROM outbox WHERE id=?", (oid,))
+            mark_sent(db, oid, now, reminder_id=reminder_id)
+        log.info("Delivered notification %s (channel=%s)", oid, channel_id or "default")
+        stop.wait(0.6)  # Avoid bursts against webhook rate limits.
+
+
+def deliver(db, sender=None, now=None, channels=None):
+    realtime = now is None
+    now = time.time() if now is None else now
+    distinct_channels = [
+        row[0] for row in db.execute("SELECT DISTINCT channel_id FROM outbox ORDER BY channel_id").fetchall()
+    ]
+    if not distinct_channels:
+        return
+
+    if sender is not None:
+        # Custom sender callable (used by tests & legacy single-sender callers); still isolated per channel_id.
+        for channel_id in distinct_channels:
+            if stop.is_set():
+                break
+            _deliver_single_channel(db, channel_id, sender, now, realtime)
+        return
+
+    from .notifiers import load_runtime_channels, send_channel
+    active_list = load_runtime_channels() if channels is None else [ch for ch in channels if ch.get("enabled", True)]
+    active_by_id = {ch["id"]: ch for ch in active_list if ch.get("id")}
+    env_feishu = os.getenv("FEISHU_WEBHOOK_URL", "").strip()
+
+    for channel_id in distinct_channels:
+        if stop.is_set():
+            break
+        if channel_id == "":
+            # Legacy outbox rows without channel_id: fan out to default/env Feishu or first enabled channel.
+            if env_feishu and (not active_by_id or not os.getenv("MONITOR_SETTINGS_DIR")):
+                _deliver_single_channel(db, channel_id, send_feishu, now, realtime)
+            elif active_list:
+                ch = active_list[0]
+                if ch["type"] == "feishu" and env_feishu and not os.getenv("MONITOR_SETTINGS_DIR"):
+                    _deliver_single_channel(db, channel_id, send_feishu, now, realtime)
+                else:
+                    _deliver_single_channel(
+                        db,
+                        channel_id,
+                        lambda body, _ch=ch: send_channel(_ch, body, urlopen_fn=urlopen, verify_dns=_ch["type"] in {"webhook", "bark", "email"}),
+                        now,
+                        realtime,
+                    )
+            continue
+
+        ch = active_by_id.get(channel_id)
+        if not ch:
+            # Channel disabled or deleted; keep row untouched without blocking other channels.
+            continue
+        _deliver_single_channel(
+            db,
+            channel_id,
+            lambda body, _ch=ch: send_channel(_ch, body, urlopen_fn=urlopen, verify_dns=_ch["type"] in {"webhook", "bark", "email"}),
+            now,
+            realtime,
+        )
+
+
+def notification_loop(path):
+    """Use a separate connection so slow source reads cannot block scheduled reminders."""
+    from .milestone_reminders import tick, read_runtime
+    from .notifiers import has_enabled_channels
+    db = connect(path)
+    try:
+        while not stop.is_set():
+            notification_ready.clear()
+            try:
+                runtime = read_runtime()
+                tick(db, runtime, time.time())
+                if os.getenv("FEISHU_WEBHOOK_URL") or has_enabled_channels(runtime.get("config", {})):
+                    deliver(db)
+            except Exception:
+                # Never deliver queued reminders without reconciling the current settings.
+                log.warning("Notification scheduling unavailable; retaining queue for retry")
+            notification_ready.wait(10)
+    finally:
+        db.close()
+
+
+def healthcheck():
+    db = sqlite3.connect(os.getenv("STATE_DB", "/data/monitor.sqlite3"))
+    try:
+        row = db.execute("SELECT value FROM meta WHERE key='heartbeat'").fetchone()
+        return 0 if row and time.time() - row[0] < 180 else 1
+    finally:
+        db.close()
+
+
+def _run_single_paper_cli(pid, *, silent=False):
+    """Bounded subprocess entrypoint for single-paper sync; outputs structured JSON only."""
+    logging.disable(logging.CRITICAL)
+    db = connect(os.getenv("STATE_DB", "/data/monitor.sqlite3"))
+    try:
+        with open(os.devnull, "w") as quiet, redirect_stdout(quiet):
+            summary = check_paper_once(db, pid, silent=silent, refresh_calendar=True)
+        result = {"ok": True, **summary}
+    except Exception as exc:
+        from .openreview_sessions import RequestFailure
+        from .check_diagnostics import details
+        error = details(exc)
+        category = error["category"]
+        status_map = {
+            "mfa_required": 428,
+            "client_version": 426,
+            "rate_limit": 429,
+            "authentication": 401,
+            "permission": 403,
+            "not_found": 404,
+            "timeout": 504,
+        }
+        code = status_map.get(category, 502)
+        message = error["summary"]
+        if error.get("endpoint") and error.get("http_status"):
+            message += f"（接口 {error['endpoint']}，HTTP {error['http_status']}）"
+        result = {"ok": False, "status": code, "message": message, "error": error}
+    finally:
+        db.close()
+    print(json.dumps(result, ensure_ascii=False))
+    if not result["ok"]:
+        raise SystemExit(1)
+
+
+def main():
+    import argparse
+    parser = argparse.ArgumentParser()
+    parser.add_argument("--healthcheck", action="store_true")
+    parser.add_argument("--test-notification", action="store_true")
+    parser.add_argument("--check-paper", default="")
+    parser.add_argument("--silent", action="store_true")
+    args = parser.parse_args()
+    if args.healthcheck:
+        raise SystemExit(healthcheck())
+    if args.check_paper:
+        _run_single_paper_cli(paper_id(args.check_paper), silent=args.silent)
+        return
+    logging.basicConfig(level=logging.INFO, format="%(asctime)s %(levelname)s %(message)s")
+    logging.getLogger("openreview").setLevel(logging.CRITICAL)
+    url = urlparse(os.environ.get("FEISHU_WEBHOOK_URL", ""))
+    if os.getenv("FEISHU_WEBHOOK_URL") and (url.scheme != "https" or url.hostname not in {"open.feishu.cn", "open.larksuite.com"}
+            or not url.path.startswith("/open-apis/bot/v2/hook/") or url.username or url.password):
+        raise ValueError("Set FEISHU_WEBHOOK_URL to a Feishu/Lark custom robot webhook")
+    if args.test_notification:
+        send_feishu(test_card())
+        return
+    ids = list(dict.fromkeys(paper_id(p) for p in os.getenv("PAPER_IDS", "").split(",") if p.strip()))
+    if not ids:
+        raise ValueError("PAPER_IDS must contain at least one submission ID or URL")
+    if bool(os.getenv("OPENREVIEW_USERNAME")) != bool(os.getenv("OPENREVIEW_PASSWORD")):
+        raise ValueError("Set both OPENREVIEW_USERNAME and OPENREVIEW_PASSWORD")
+    interval = max(60, int(os.getenv("POLL_INTERVAL_SECONDS", "300")))
+    db = connect(os.getenv("STATE_DB", "/data/monitor.sqlite3"))
+    # A hung SDK call exits the process on POSIX, allowing the supervisor to recover it.
+    def deadline(signum, frame):
+        os._exit(1)
+    install_signal_handlers(lambda *_: stop.set(), on_alarm=deadline)
+    due = 0
+    last_wall = time.time()
+    last_mono = time.monotonic()
+    failures = {pid: count for pid,count in db.execute('SELECT paper,failures FROM checks') if count}
+    next_checks = {}
+    from .account_failover import (
+        attempt_account_failover,
+        clear_failover_cooldown,
+        is_failover_eligible_error,
+    )
+    from .check_diagnostics import details, record, resolved, retry_delay
+    from .monitor_accounts import account_key_for_paper
+    dispatcher = threading.Thread(target=notification_loop,
+                                  args=(os.getenv("STATE_DB", "/data/monitor.sqlite3"),), daemon=True)
+    dispatcher.start()
+    try:
+        while not stop.is_set():
+            now_wall = time.time()
+            now_mono = time.monotonic()
+            wake_jump = detect_sleep_wake(last_wall, now_wall, last_mono, now_mono, interval)
+            if wake_jump > 0:
+                log.info("Detected sleep/wake time jump (%.0fs); scheduling immediate catch-up check", wake_jump)
+                adjust_schedules_after_wake(next_checks, now_wall - last_wall, now_mono - last_mono)
+                due = now_mono
+            last_wall, last_mono = now_wall, now_mono
+            if time.monotonic() >= due:
+                blocked_accounts = {}
+                for pid in ids:
+                    if stop.is_set():
+                        break
+                    if time.monotonic() < next_checks.get(pid,0):
+                        continue
+                    acct_key = account_key_for_paper(pid)
+                    if acct_key and acct_key in blocked_accounts:
+                        info = blocked_accounts[acct_key]
+                        if info["category"] == "mfa_required" and _supports_credential_fetch():
+                            context = None
+                            switched = False
+                            with alarm_guard(120):
+                                try:
+                                    failover_result = attempt_account_failover(
+                                        db,
+                                        pid,
+                                        info["error"],
+                                        fetcher=_fetch_for_failover,
+                                        now=time.time(),
+                                    )
+                                    if failover_result is not None:
+                                        snapshot = failover_result["snapshot"]
+                                        client = failover_result["client"]
+                                        root = failover_result["root"]
+                                        observe(db, pid, snapshot)
+                                        now_ok = time.time()
+                                        with db:
+                                            db.execute("INSERT OR REPLACE INTO checks VALUES (?, ?, 0)", (pid, now_ok))
+                                            resolved(db, pid, now_ok)
+                                            clear_failover_cooldown(db, pid)
+                                        failures.pop(pid, None)
+                                        next_checks[pid] = time.monotonic() + interval
+                                        fo = failover_result["failover"]
+                                        log.info(
+                                            "Auto-switched paper %s account from %s to %s (%s)",
+                                            pid, fo["from_label"], fo["to_label"], fo["reason"],
+                                        )
+                                        context = (client, root)
+                                        switched = True
+                                except Exception as exc:
+                                    log.warning(
+                                        "Failover attempt aborted for %s while primary account blocked: %s",
+                                        pid, type(exc).__name__,
+                                    )
+                            if switched:
+                                if context and not stop.is_set():
+                                    with alarm_guard(45):
+                                        try:
+                                            from .paper_progress import refresh_progress
+                                            refresh_progress(db, pid, *context)
+                                        except Exception:
+                                            log.warning("Progress metadata refresh failed for %s; retaining previous calendar", pid)
+                                stop.wait(1)
+                                continue
+                        next_checks[pid] = time.monotonic() + info["delay"]
+                        log.info("Skipping paper %s in current round; shared account blocked (%s)", pid, info["category"])
+                        continue
+                    context = None
+                    with alarm_guard(120):
+                        try:
+                            failover_result = None
+                            try:
+                                snapshot, client, root = fetch_snapshot(pid, with_context=True)
+                            except Exception as primary_exc:
+                                primary_error = details(primary_exc)
+                                if acct_key and (
+                                    primary_error["category"] == "mfa_required"
+                                    or (primary_error["category"] == "rate_limit" and primary_error.get("endpoint") == "/login")
+                                ):
+                                    primary_delay = retry_delay(primary_error, failures.get(pid, 0) + 1, interval)
+                                    blocked_accounts[acct_key] = {
+                                        "category": primary_error["category"],
+                                        "delay": primary_delay,
+                                        "error": primary_error,
+                                    }
+                                if is_failover_eligible_error(primary_error) and _supports_credential_fetch():
+                                    failover_result = attempt_account_failover(
+                                        db,
+                                        pid,
+                                        primary_error,
+                                        fetcher=_fetch_for_failover,
+                                        now=time.time(),
+                                    )
+                                if failover_result is None:
+                                    raise
+                                snapshot = failover_result["snapshot"]
+                                client = failover_result["client"]
+                                root = failover_result["root"]
+                            observe(db, pid, snapshot)
+                            now_ok = time.time()
+                            with db:
+                                db.execute("INSERT OR REPLACE INTO checks VALUES (?, ?, 0)", (pid, now_ok))
+                                resolved(db, pid, now_ok)
+                                clear_failover_cooldown(db, pid)
+                            failures.pop(pid, None)
+                            next_checks[pid] = time.monotonic() + interval
+                            if failover_result is not None:
+                                fo = failover_result["failover"]
+                                log.info(
+                                    "Auto-switched paper %s account from %s to %s (%s)",
+                                    pid, fo["from_label"], fo["to_label"], fo["reason"],
+                                )
+                            else:
+                                log.info("Checked paper %s", pid)
+                            context = (client, root)
+                        except Exception as exc:
+                            error = details(exc)
+                            failures[pid] = failures.get(pid, 0) + 1
+                            with db:
+                                db.execute("INSERT INTO checks(paper, failures) VALUES (?, ?) ON CONFLICT(paper) "
+                                           "DO UPDATE SET failures=excluded.failures", (pid, failures[pid]))
+                                record(db,pid,error,time.time())
+                            delay=retry_delay(error,failures[pid],interval)
+                            next_checks[pid]=time.monotonic()+delay
+                            if acct_key and (
+                                error["category"] == "mfa_required"
+                                or (error["category"] == "rate_limit" and error.get("endpoint") == "/login")
+                            ):
+                                blocked_accounts[acct_key] = {
+                                    "category": error["category"],
+                                    "delay": delay,
+                                    "error": error,
+                                }
+                            log.warning("OpenReview check failed for %s (attempt %s): %s; endpoint=%s HTTP=%s retry_in=%ss",
+                                        pid,failures[pid],error['summary'],error['endpoint'],error['http_status'] or 'unknown',delay)
+                            if failures[pid] in {3, 12, 48}:
+                                tail = (
+                                    "已暂停该账号的后台登录请求以避免限流，请在管理台完成 2FA 验证后自动恢复。"
+                                    if error["category"] == "mfa_required"
+                                    else "保留上次记录，持续重试。"
+                                )
+                                alert_text = (
+                                    f"OpenReview Tracker｜检查异常\n论文：{pid}\n连续 {failures[pid]} 次检查失败；"
+                                    f"原因：{error['summary']}；接口 {error['endpoint']}；HTTP {error['http_status'] or '未知'}。"
+                                    f"{tail}"
+                                )
+                                with db:
+                                    enqueue_messages(
+                                        db,
+                                        [alert_text],
+                                        desktop_paper_id=pid,
+                                        desktop_kind="mfa_required" if error["category"] == "mfa_required" else "check_error",
+                                        desktop_route="/settings" if error["category"] == "mfa_required" else f"/papers/{pid}",
+                                    )
+                                notification_ready.set()
+                    if context and not stop.is_set():
+                        # Save paper changes first. Optional calendar access has its own
+                        # deadline and cooldown, so a slow source cannot lose a review alert.
+                        with alarm_guard(45):
+                            try:
+                                from .paper_progress import refresh_progress
+                                refresh_progress(db, pid, *context)
+                            except Exception:
+                                log.warning("Progress metadata refresh failed for %s; retaining previous calendar", pid)
+                    stop.wait(1)
+                due = min(next_checks.values(),default=time.monotonic()+interval)
+                last_wall, last_mono = time.time(), time.monotonic()
+            with db:
+                db.execute("INSERT OR REPLACE INTO meta VALUES ('heartbeat', ?)", (time.time(),))
+            stop.wait(10)
+    finally:
+        notification_ready.set()
+        dispatcher.join(timeout=25)
+        db.close()
+
+
+if __name__ == "__main__":
+    main()

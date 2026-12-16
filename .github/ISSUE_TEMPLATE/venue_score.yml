@@ -1,0 +1,74 @@
+name: New Venue Score Parsing Feedback
+description: Report missing or misparsed review scores for a conference/workshop (新会议评分识别异常反馈)
+title: "[Venue Score]: "
+labels: ["venue-compatibility"]
+body:
+  - type: markdown
+    attributes:
+      value: |
+        OpenReview Tracker uses a **zero-hardcoding, venue-agnostic** score engine. Sharing anonymized field keys and option formats helps us generalize schema discovery for everyone!
+
+        > **Strict Privacy Reminder / 严格隐私提醒**
+        > - **DO NOT** paste real paper IDs, forum URLs, paper titles, review bodies, or reviewer names.
+        > - Provide **only** the venue/conference name, redacted review field keys, and anonymized option value format examples.
+
+  - type: input
+    id: venue
+    attributes:
+      label: Venue Name & Cycle (会议名称与届次)
+      description: Official conference/workshop name or public OpenReview venue group name.
+      placeholder: "e.g. ACL ARR 2026 February / NeurIPS 2026 Datasets & Benchmarks"
+    validations:
+      required: true
+
+  - type: dropdown
+    id: api_version
+    attributes:
+      label: OpenReview API Version (OpenReview API 版本)
+      options:
+        - API v2 (default for recent venues)
+        - API v1
+        - Not sure
+    validations:
+      required: true
+
+  - type: textarea
+    id: field_keys
+    attributes:
+      label: Redacted Review Field Keys (脱敏后的评审字段名 Keys)
+      description: List the score/rating field names from the review form or Invitation schema (no review text).
+      placeholder: |
+        - overall_assessment
+        - soundness
+        - excitement
+        - confidence
+    validations:
+      required: true
+
+  - type: textarea
+    id: value_examples
+    attributes:
+      label: Anonymized Option Value Format Examples (脱敏选项值格式示例)
+      description: Show the exact format of values or dropdown options (replace any personal/paper content with placeholders).
+      placeholder: |
+        overall_assessment: "4 = This paper represents solid work, and warrants acceptance"
+        confidence: "3 = Pretty sure, but there's a chance I missed something."
+      render: text
+    validations:
+      required: true
+
+  - type: textarea
+    id: observed_vs_expected
+    attributes:
+      label: Observed vs. Expected Parsing Behavior (当前识别结果 vs 预期结果)
+      description: What did OpenReview Tracker display (e.g., missing dimension, wrong scale max, wrong default primary score), and what should it detect?
+    validations:
+      required: true
+
+  - type: checkboxes
+    id: privacy_check
+    attributes:
+      label: Privacy Confirmation (隐私确认)
+      options:
+        - label: I confirm this report contains NO real paper IDs, submission titles, review prose, or account credentials.
+          required: true

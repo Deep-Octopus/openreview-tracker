@@ -1,0 +1,20 @@
+{
+  "$schema": "https://schema.tauri.app/schema.json",
+  "identifier": "default",
+  "description": "Minimal permissions for OpenReview Tracker desktop shell and tray popover",
+  "windows": ["main", "tray-popover"],
+  "remote": {
+    "urls": ["http://127.0.0.1:*/*", "http://localhost:*/*"]
+  },
+  "permissions": [
+    "core:default",
+    "core:window:allow-show",
+    "core:window:allow-hide",
+    "core:window:allow-unminimize",
+    "core:window:allow-set-focus",
+    "core:window:allow-set-size",
+    "notification:default",
+    "autostart:default",
+    "updater:default"
+  ]
+}

@@ -1,0 +1,41 @@
+name: Feature Request
+description: Propose a new feature or workflow improvement (功能建议或体验优化)
+title: "[Feat]: "
+labels: ["enhancement"]
+body:
+  - type: markdown
+    attributes:
+      value: |
+        Thanks for suggesting an improvement to **OpenReview Tracker**! Issues in both English and 简体中文 are welcome.
+
+  - type: textarea
+    id: problem
+    attributes:
+      label: Problem / Motivation (问题背景)
+      description: What pain point or limitation are you trying to solve?
+    validations:
+      required: true
+
+  - type: textarea
+    id: proposal
+    attributes:
+      label: Proposed Solution (建议方案)
+      description: Describe the feature, behavior, or UI/API flow you envision.
+    validations:
+      required: true
+
+  - type: textarea
+    id: use_case
+    attributes:
+      label: Use Case / Target Workflow (使用场景)
+      description: Which deployment mode (Desktop / Cloud / Docker / CLI) and submission workflow would benefit?
+    validations:
+      required: false
+
+  - type: textarea
+    id: alternatives
+    attributes:
+      label: Alternatives or Additional Context (备选方案或补充说明)
+      description: Any mockups, references, or trade-offs to consider.
+    validations:
+      required: false

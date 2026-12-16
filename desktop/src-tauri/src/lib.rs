@@ -48,6 +48,19 @@ fn updater_endpoint_url(repo_slug: &str) -> String {
     )
 }
 
+fn release_tag_url(repo_slug: &str, version: &str) -> String {
+    let trimmed = version.trim();
+    if trimmed.is_empty() {
+        return format!("https://github.com/{}/releases", repo_slug.trim());
+    }
+    let tag = if trimmed.starts_with('v') || trimmed.starts_with('V') {
+        trimmed.to_string()
+    } else {
+        format!("v{}", trimmed)
+    };
+    format!("https://github.com/{}/releases/tag/{}", repo_slug.trim(), tag)
+}
+
 #[derive(Debug, Deserialize)]
 struct ReadySignal {
     url: String,
@@ -1036,6 +1049,7 @@ async fn check_for_updates(
                             let latest = update.version.clone();
                             let notes = update.body.clone().unwrap_or_default();
                             let published = update.date.map(|d| d.to_string());
+                            let tag_url = release_tag_url(repo_slug, &latest);
                             let mut guard = pending.0.lock().await;
                             *guard = Some(update);
                             return Ok(UpdateCheckResponse {
@@ -1045,7 +1059,7 @@ async fn check_for_updates(
                                 update_available: true,
                                 can_auto_install: true,
                                 repo_slug: repo_slug.into(),
-                                release_url: releases_page,
+                                release_url: tag_url,
                                 release_notes: truncate_chars(notes.trim(), 4000),
                                 published_at: published,
                                 error: None,
@@ -1067,8 +1081,11 @@ async fn check_for_updates(
                                 error: None,
                             });
                         }
-                        Err(_) => {
-                            // Fall through to GitHub Releases API check when latest.json is missing.
+                        Err(err) => {
+                            eprintln!(
+                                "[openreview-tracker] signed updater check failed, falling back to GitHub Releases API: {}",
+                                err
+                            );
                         }
                     }
                 }
@@ -1085,30 +1102,73 @@ async fn install_update(
     shared: tauri::State<'_, Arc<Mutex<DesktopState>>>,
     pending: tauri::State<'_, PendingUpdateState>,
 ) -> Result<(), String> {
-    let update = {
+    let mut update_opt = {
         let mut guard = pending.0.lock().await;
         guard.take()
     };
-    let Some(update) = update else {
+
+    // If the UI triggered install from a cached update result (e.g. after reload or retry),
+    // automatically refresh the signed Update handle instead of failing immediately.
+    if update_opt.is_none() {
+        if let Some(pubkey) = updater_pubkey() {
+            let endpoint_str = updater_endpoint_url(github_repo_slug());
+            let endpoint_url = Url::parse(&endpoint_str)
+                .map_err(|e| format!("Invalid updater endpoint URL: {}", e))?;
+            let updater = app
+                .updater_builder()
+                .pubkey(pubkey)
+                .endpoints(vec![endpoint_url])
+                .map_err(|e| format!("Failed to configure updater: {}", e))?
+                .build()
+                .map_err(|e| format!("Failed to initialize updater: {}", e))?;
+            update_opt = updater
+                .check()
+                .await
+                .map_err(|e| format!("Failed to fetch signed update manifest: {}", e))?;
+        }
+    }
+
+    let Some(update) = update_opt else {
         return Err("No pending signed update available to install.".into());
     };
 
     let progress_app = app.clone();
-    let mut downloaded: u64 = 0;
+    let finish_app = app.clone();
+    let downloaded = Arc::new(std::sync::atomic::AtomicU64::new(0));
+    let total_size = Arc::new(std::sync::atomic::AtomicU64::new(0));
+    let dl_cb = Arc::clone(&downloaded);
+    let tot_cb = Arc::clone(&total_size);
+    let dl_fin = Arc::clone(&downloaded);
+    let tot_fin = Arc::clone(&total_size);
+
     update
         .download_and_install(
             move |chunk_len, content_len| {
-                downloaded = downloaded.saturating_add(chunk_len as u64);
+                let prev = dl_cb.fetch_add(chunk_len as u64, std::sync::atomic::Ordering::Relaxed);
+                let cur = prev.saturating_add(chunk_len as u64);
                 let total = content_len.unwrap_or(0);
+                if total > 0 {
+                    tot_cb.store(total, std::sync::atomic::Ordering::Relaxed);
+                }
                 if let Some(win) = progress_app.get_webview_window(MAIN_LABEL) {
                     let js = format!(
-                        "window.dispatchEvent(new CustomEvent('orm-update-progress', {{ detail: {{ downloaded: {}, total: {} }} }}));",
-                        downloaded, total
+                        "window.dispatchEvent(new CustomEvent('orm-update-progress', {{ detail: {{ phase: 'downloading', downloaded: {}, total: {} }} }}));",
+                        cur, total
                     );
                     let _ = win.eval(&js);
                 }
             },
-            || {},
+            move || {
+                let cur = dl_fin.load(std::sync::atomic::Ordering::Relaxed);
+                let total = tot_fin.load(std::sync::atomic::Ordering::Relaxed);
+                if let Some(win) = finish_app.get_webview_window(MAIN_LABEL) {
+                    let js = format!(
+                        "window.dispatchEvent(new CustomEvent('orm-update-progress', {{ detail: {{ phase: 'installing', downloaded: {}, total: {} }} }}));",
+                        cur, total
+                    );
+                    let _ = win.eval(&js);
+                }
+            },
         )
         .await
         .map_err(|e| format!("Failed to download and install update: {}", e))?;
@@ -1431,6 +1491,14 @@ mod tests {
         assert_eq!(
             updater_endpoint_url(DEFAULT_GITHUB_REPO),
             "https://github.com/yudaleng/openreview-tracker/releases/latest/download/latest.json"
+        );
+        assert_eq!(
+            release_tag_url(DEFAULT_GITHUB_REPO, "0.1.2"),
+            "https://github.com/yudaleng/openreview-tracker/releases/tag/v0.1.2"
+        );
+        assert_eq!(
+            release_tag_url(DEFAULT_GITHUB_REPO, "v0.1.2"),
+            "https://github.com/yudaleng/openreview-tracker/releases/tag/v0.1.2"
         );
     }
 

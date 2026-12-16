@@ -636,7 +636,11 @@ export const en: Record<I18nKey, string> = {
   'desktop.updateAvailableSubtitle': 'Running v{current}. Update for the latest improvements and fixes.',
   'desktop.downloadInstallBtn': 'Download & Restart',
   'desktop.installingUpdate': 'Downloading update… {progress}',
+  'desktop.installingPhase': 'Installing & restarting…',
+  'desktop.retryInstallBtn': 'Retry Update',
   'desktop.openReleaseBtn': 'Open Release Page',
+  'desktop.manualDownloadFallback': 'Manual Download',
   'desktop.checkFailed': 'Update check failed: {error}',
+  'desktop.installFailed': 'Auto-update failed: {error}',
   'desktop.releaseNotesLabel': 'Release Notes',
 };

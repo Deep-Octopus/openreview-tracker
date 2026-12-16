@@ -73,6 +73,9 @@ describe('Desktop bridge & update helpers', () => {
     expect(update.update_available).toBe(true);
     expect(update.latest_version).toBe('0.2.0');
     expect(readCachedUpdateResult()?.latest_version).toBe('0.2.0');
+    expect(readCachedUpdateResult('0.1.0')?.latest_version).toBe('0.2.0');
+    // Stale cached result is discarded after upgrading to a newer version
+    expect(readCachedUpdateResult('0.2.0')).toBeNull();
   });
 
   it('persists auto-check updates preference and formats OS labels', () => {

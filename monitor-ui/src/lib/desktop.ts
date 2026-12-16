@@ -108,15 +108,28 @@ export function writeAutoCheckUpdatesPref(enabled: boolean): void {
   }
 }
 
-export function readCachedUpdateResult(): UpdateCheckResult | null {
+function normalizeSemver(v: string | null | undefined): string {
+  return (v ?? '').trim().replace(/^v/i, '');
+}
+
+export function readCachedUpdateResult(currentVersion?: string | null): UpdateCheckResult | null {
   try {
     const raw = window.localStorage.getItem(CACHED_UPDATE_KEY);
     if (!raw) return null;
     const parsed = JSON.parse(raw) as UpdateCheckResult;
-    if (parsed && typeof parsed.current_version === 'string') {
-      return parsed;
+    if (!parsed || typeof parsed.current_version !== 'string') {
+      return null;
     }
-    return null;
+    const cleanCurrent = normalizeSemver(currentVersion);
+    if (cleanCurrent) {
+      if (normalizeSemver(parsed.current_version) !== cleanCurrent) {
+        return null;
+      }
+      if (parsed.update_available && normalizeSemver(parsed.latest_version) === cleanCurrent) {
+        return null;
+      }
+    }
+    return parsed;
   } catch {
     return null;
   }

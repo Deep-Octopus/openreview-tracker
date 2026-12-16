@@ -795,7 +795,12 @@ function NotificationsTab() {
                   id="ch-type"
                   value={draft.type}
                   disabled={Boolean(draft.id)}
-                  onChange={(val) => setDraft(emptyDraft(val as NotificationChannelType))}
+                  onChange={(val) =>
+                    setDraft((prev) => {
+                      const next = emptyDraft(val as NotificationChannelType);
+                      return prev ? { ...next, name: prev.name, enabled: prev.enabled } : next;
+                    })
+                  }
                   options={CHANNEL_TYPE_LIST.map((item) => ({
                     value: item.type,
                     label: isZh ? item.labelZh : item.labelEn,
@@ -1668,8 +1673,12 @@ function RuntimeTab() {
   const [autoCheckUpdates, setAutoCheckUpdates] = useState<boolean>(() => readAutoCheckUpdatesPref());
   const [checkingUpdate, setCheckingUpdate] = useState(false);
   const [installingUpdate, setInstallingUpdate] = useState(false);
+  const [installPhase, setInstallPhase] = useState<'downloading' | 'installing' | null>(null);
+  const [installError, setInstallError] = useState<string | null>(null);
   const [downloadProgress, setDownloadProgress] = useState<{ downloaded: number; total: number } | null>(null);
-  const [updateResult, setUpdateResult] = useState<UpdateCheckResult | null>(() => readCachedUpdateResult());
+  const [updateResult, setUpdateResult] = useState<UpdateCheckResult | null>(() =>
+    readCachedUpdateResult(state?.app_version),
+  );
 
   const langSelectId = useId();
   const tzSelectId = useId();
@@ -1679,6 +1688,17 @@ function RuntimeTab() {
   const isDesktopApp = Boolean(state?.desktop_mode || isTauriRuntime());
 
   useEffect(() => {
+    const runningVersion = desktopInfo?.version || state?.app_version;
+    if (!runningVersion || !updateResult) return;
+    const cleanRunning = runningVersion.trim().replace(/^v/i, '');
+    const cleanCachedCurrent = updateResult.current_version.trim().replace(/^v/i, '');
+    const cleanCachedLatest = (updateResult.latest_version || '').trim().replace(/^v/i, '');
+    if (cleanRunning !== cleanCachedCurrent || (updateResult.update_available && cleanCachedLatest === cleanRunning)) {
+      setUpdateResult(null);
+    }
+  }, [desktopInfo?.version, state?.app_version, updateResult]);
+
+  useEffect(() => {
     let active = true;
     void getDesktopInfo().then((info) => {
       if (!active || !info) return;
@@ -1686,7 +1706,14 @@ function RuntimeTab() {
       setAutostartEnabled(info.autostart_enabled);
     });
     const onProgress = (ev: Event) => {
-      const detail = (ev as CustomEvent<{ downloaded?: number; total?: number }>).detail;
+      const detail = (
+        ev as CustomEvent<{ phase?: 'downloading' | 'installing'; downloaded?: number; total?: number }>
+      ).detail;
+      if (detail?.phase === 'installing') {
+        setInstallPhase('installing');
+      } else if (detail && typeof detail.downloaded === 'number') {
+        setInstallPhase('downloading');
+      }
       if (detail && typeof detail.downloaded === 'number') {
         setDownloadProgress({
           downloaded: detail.downloaded,
@@ -1728,6 +1755,7 @@ function RuntimeTab() {
 
   const handleCheckUpdates = async () => {
     setCheckingUpdate(true);
+    setInstallError(null);
     try {
       const res = await checkForUpdates();
       setUpdateResult(res);
@@ -1748,15 +1776,17 @@ function RuntimeTab() {
 
   const handleInstallUpdate = async () => {
     setInstallingUpdate(true);
+    setInstallPhase('downloading');
+    setInstallError(null);
     setDownloadProgress(null);
     try {
       await installDesktopUpdate();
     } catch (err) {
-      pushToast(
-        t('desktop.checkFailed', { error: err instanceof Error ? err.message : String(err) }),
-        'error',
-      );
+      const message = err instanceof Error ? err.message : String(err);
+      setInstallError(message);
+      pushToast(t('desktop.installFailed', { error: message }), 'error');
       setInstallingUpdate(false);
+      setInstallPhase(null);
     }
   };
 
@@ -1964,28 +1994,43 @@ function RuntimeTab() {
               </div>
               <div className="update-available-cta">
                 {updateResult.can_auto_install && isTauriRuntime() ? (
-                  <button
-                    type="button"
-                    className="btn btn-primary btn-sm"
-                    disabled={installingUpdate}
-                    onClick={() => void handleInstallUpdate()}
-                  >
-                    {installingUpdate ? (
-                      <Loader2 size={14} className="spin" aria-hidden="true" />
-                    ) : (
-                      <Download size={14} aria-hidden="true" />
-                    )}
-                    <span>
-                      {installingUpdate
-                        ? t('desktop.installingUpdate', {
-                            progress:
-                              downloadProgress && downloadProgress.total > 0
-                                ? `${Math.min(100, Math.round((downloadProgress.downloaded / downloadProgress.total) * 100))}%`
-                                : '…',
-                          })
-                        : t('desktop.downloadInstallBtn')}
-                    </span>
-                  </button>
+                  <>
+                    <button
+                      type="button"
+                      className="btn btn-primary btn-sm"
+                      disabled={installingUpdate}
+                      onClick={() => void handleInstallUpdate()}
+                    >
+                      {installingUpdate ? (
+                        <Loader2 size={14} className="spin" aria-hidden="true" />
+                      ) : (
+                        <Download size={14} aria-hidden="true" />
+                      )}
+                      <span>
+                        {installingUpdate
+                          ? installPhase === 'installing'
+                            ? t('desktop.installingPhase')
+                            : t('desktop.installingUpdate', {
+                                progress:
+                                  downloadProgress && downloadProgress.total > 0
+                                    ? `${Math.min(100, Math.round((downloadProgress.downloaded / downloadProgress.total) * 100))}%`
+                                    : '…',
+                              })
+                          : installError
+                            ? t('desktop.retryInstallBtn')
+                            : t('desktop.downloadInstallBtn')}
+                      </span>
+                    </button>
+                    <button
+                      type="button"
+                      className="btn btn-ghost btn-sm"
+                      disabled={installingUpdate}
+                      onClick={() => void openExternalUrl(updateResult.release_url)}
+                    >
+                      <ExternalLink size={14} aria-hidden="true" />
+                      <span>{t('desktop.manualDownloadFallback')}</span>
+                    </button>
+                  </>
                 ) : (
                   <button
                     type="button"
@@ -2008,6 +2053,12 @@ function RuntimeTab() {
                   }}
                 />
               </div>
+            )}
+
+            {installError && (
+              <p className="inline-error" role="alert">
+                {t('desktop.installFailed', { error: installError })}
+              </p>
             )}
 
             {updateResult.release_notes && (

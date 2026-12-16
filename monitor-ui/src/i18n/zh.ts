@@ -634,8 +634,12 @@ export const zh = {
   'desktop.updateAvailableSubtitle': '当前版本 v{current}，建议更新以获取最新修复与体验优化。',
   'desktop.downloadInstallBtn': '立即下载并重启更新',
   'desktop.installingUpdate': '正在下载更新… {progress}',
+  'desktop.installingPhase': '正在安装并准备重启…',
+  'desktop.retryInstallBtn': '重试更新',
   'desktop.openReleaseBtn': '前往下载页',
+  'desktop.manualDownloadFallback': '手动下载安装包',
   'desktop.checkFailed': '检查更新失败：{error}',
+  'desktop.installFailed': '自动更新失败：{error}',
   'desktop.releaseNotesLabel': '更新说明',
 } as const;
 

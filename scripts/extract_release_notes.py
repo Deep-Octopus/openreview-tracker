@@ -63,13 +63,13 @@ def render_install_footer(repo: str) -> str:
     return (
         "## Desktop Installers (Menu Bar / System Tray — No Docker Required)\n\n"
         "Download the installer matching your platform from **Assets** below:\n\n"
-        "- **macOS (Apple Silicon / M1–M4)**: `*_aarch64.dmg`\n"
+        "- **macOS (Apple Silicon)**: `*_aarch64.dmg`\n"
         "- **macOS (Intel)**: `*_x64.dmg`\n"
         "- **Windows (64-bit)**: `*-setup.exe` (NSIS) or `*.msi`\n\n"
         "> **macOS first launch (unsigned open-source build)**:\n"
         "> After dragging **OpenReview Tracker.app** into `/Applications`, if macOS Gatekeeper reports the app is damaged or from an unidentified developer, run once in Terminal:\n"
         "> ```bash\n"
-        '> xattr -cr "/Applications/OpenReview Tracker.app"\n'
+        '> sudo xattr -cr "/Applications/OpenReview Tracker.app"\n'
         "> ```\n"
         "> Then open the app normally. Closing the window hides it cleanly to the top Menu Bar with native OS notifications.\n\n"
         "## Docker Multi-Arch Image (`linux/amd64`, `linux/arm64`)\n\n"

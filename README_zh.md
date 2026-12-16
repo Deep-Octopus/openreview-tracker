@@ -59,13 +59,13 @@
 
 前往 **[GitHub Releases](https://github.com/yudaleng/openreview-tracker/releases/latest)** 下载最新安装包：
 
-- **macOS（Apple Silicon M1–M4）**：`*_aarch64.dmg`
+- **macOS（Apple Silicon）**：`*_aarch64.dmg`
 - **macOS（Intel 芯片）**：`*_x64.dmg`
 - **Windows（64 位）**：`*-setup.exe`（NSIS）或 `*.msi`
 
 > **macOS 首次打开提示（未签名开源构建）**：将 **OpenReview Tracker.app** 拖入 `/Applications` 后，在终端执行一次解除隔离属性即可：
 > ```bash
-> xattr -cr "/Applications/OpenReview Tracker.app"
+> sudo xattr -cr "/Applications/OpenReview Tracker.app"
 > ```
 > 打开后免设管理员密码即用；关闭窗口自动隐藏到状态栏持续后台监控。
 

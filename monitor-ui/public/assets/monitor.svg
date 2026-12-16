@@ -1,1 +1,23 @@
-<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 32 32"><rect width="32" height="32" rx="9" fill="#356750"/><path d="M9 13V9h4m6 0h4v4m0 6v4h-4m-6 0H9v-4" stroke="#fff" stroke-width="1.6" fill="none"/><circle cx="16" cy="16" r="3.5" stroke="#fff" fill="none" stroke-width="1.6"/></svg>
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 128 128" width="128" height="128" role="img" aria-label="OpenReview Tracker">
+  <defs>
+    <linearGradient id="mon-bg" x1="64" y1="4" x2="64" y2="124" gradientUnits="userSpaceOnUse">
+      <stop offset="0%" stop-color="#FFFFFF" />
+      <stop offset="100%" stop-color="#F5F7FA" />
+    </linearGradient>
+  </defs>
+  <!-- Crisp full-bleed G2 continuous white squircle card tuned for 16px-36px favicon & UI headers -->
+  <path
+    d="M 47.20 4.00 L 80.80 4.00 C 98.34 4.00 103.48 4.00 109.26 6.94 A 27.00 27.00 0 0 1 121.06 18.74 C 124.00 24.52 124.00 29.66 124.00 47.20 L 124.00 80.80 C 124.00 98.34 124.00 103.48 121.06 109.26 A 27.00 27.00 0 0 1 109.26 121.06 C 103.48 124.00 98.34 124.00 80.80 124.00 L 47.20 124.00 C 29.66 124.00 24.52 124.00 18.74 121.06 A 27.00 27.00 0 0 1 6.94 109.26 C 4.00 103.48 4.00 98.34 4.00 80.80 L 4.00 47.20 C 4.00 29.66 4.00 24.52 6.94 18.74 A 27.00 27.00 0 0 1 18.74 6.94 C 24.52 4.00 29.66 4.00 47.20 4.00 Z"
+    fill="url(#mon-bg)"
+    stroke="#0F172A"
+    stroke-opacity="0.14"
+    stroke-width="3.2"
+  />
+  <!-- Swiss double-wing book mark with optically crisp spine gap for 16px/32px legibility -->
+  <g fill="#11151C">
+    <path d="M 27.50 31.50 L 61.00 50.40 L 61.00 102.90 L 27.50 84.00 Z" />
+    <path d="M 60.00 43.41 L 89.42 29.40 A 4.6 4.6 0 0 1 96.00 33.55 L 96.00 81.01 L 66.60 95.00 L 66.60 47.13 Z" />
+  </g>
+  <!-- Crisp emerald tracking dot -->
+  <circle cx="102.5" cy="25.0" r="6.8" fill="#10B981" />
+</svg>

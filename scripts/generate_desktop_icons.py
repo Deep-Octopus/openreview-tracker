@@ -1,118 +1,174 @@
 #!/usr/bin/env python3
-"""Generate Tauri v2 app icons (.png, .icns, .ico) and menu bar / tray icons from the monitor.svg geometry."""
+# /// script
+# requires-python = ">=3.10"
+# dependencies = [
+#     "pillow>=10.0.0",
+#     "resvg-py>=0.2.0",
+# ]
+# ///
+"""Generate Tauri v2 desktop icons (.png, .icns, .ico) and tray icons from the pure-vector Swiss minimal SVGs.
+
+Recommended invocation (zero system C-library dependencies, reproducible anywhere):
+    uv run scripts/generate_desktop_icons.py
+
+Or with a Python environment that has `pillow` and one of (`resvg-py`, `cairosvg`, or `rsvg-convert` on PATH):
+    python3 scripts/generate_desktop_icons.py
+"""
 from __future__ import annotations
 
+import io
 from pathlib import Path
 import shutil
+import struct
 import subprocess
 import sys
 import tempfile
 
-from PIL import Image, ImageDraw
+from PIL import Image
 
 ROOT = Path(__file__).resolve().parent.parent
+ASSETS_DIR = ROOT / "assets"
 ICONS_DIR = ROOT / "desktop" / "src-tauri" / "icons"
 
-BRAND_GREEN = (53, 103, 80, 255)  # #356750 from monitor-ui/public/assets/monitor.svg
-WHITE = (255, 255, 255, 255)
-BLACK = (0, 0, 0, 255)
+APP_ICON_SVG = ASSETS_DIR / "app-icon.svg"
+LOGO_SVG = ASSETS_DIR / "logo.svg"
+TRAY_TEMPLATE_SVG = ASSETS_DIR / "tray-template.svg"
+MONITOR_SVG = ROOT / "monitor-ui" / "public" / "assets" / "monitor.svg"
 
 
-def _draw_mark(draw: ImageDraw.ImageDraw, size: int, stroke_color: tuple[int, int, int, int], *, stroke_scale: float = 1.0) -> None:
-    """Draw the 32x32 monitor.svg viewfinder brackets + center circle scaled to `size`."""
-    s = size / 32.0
-    w = max(1, round(1.6 * s * stroke_scale))
+def rasterize_svg(svg_path: Path, size: int, *, supersample: int = 2) -> Image.Image:
+    """Rasterize an SVG file into an RGBA PIL Image of `(size, size)` with crisp anti-aliasing."""
+    render_size = max(size, size * supersample)
+    svg_text = svg_path.read_text(encoding="utf-8")
 
-    def pt(x: float, y: float) -> tuple[float, float]:
-        return (x * s, y * s)
+    png_bytes: bytes | None = None
 
-    # Four corner brackets matching: M9 13V9h4m6 0h4v4m0 6v4h-4m-6 0H9v-4
-    brackets = [
-        [pt(9, 13), pt(9, 9), pt(13, 9)],
-        [pt(19, 9), pt(23, 9), pt(23, 13)],
-        [pt(23, 19), pt(23, 23), pt(19, 23)],
-        [pt(13, 23), pt(9, 23), pt(9, 19)],
-    ]
-    for poly in brackets:
-        draw.line(poly, fill=stroke_color, width=w, joint="curve")
-        # Round endcaps for crisp anti-aliased appearance at small sizes
-        r = w / 2.0
-        for px, py in (poly[0], poly[1], poly[2]):
-            draw.ellipse((px - r, py - r, px + r, py + r), fill=stroke_color)
+    # 1. Preferred: resvg-py (Rust resvg engine, exact SVG filters/gradients, zero native C deps)
+    try:
+        import resvg_py  # type: ignore[import-not-found]
 
-    # Center circle matching: <circle cx="16" cy="16" r="3.5" .../>
-    cx, cy, r = 16.0 * s, 16.0 * s, 3.5 * s
-    bbox = (cx - r, cy - r, cx + r, cy + r)
-    draw.ellipse(bbox, outline=stroke_color, width=w)
+        png_bytes = resvg_py.svg_to_bytes(
+            svg_string=svg_text,
+            width=render_size,
+            height=render_size,
+        )
+    except ImportError:
+        pass
+
+    # 2. Fallback: rsvg-convert CLI (librsvg)
+    if png_bytes is None and shutil.which("rsvg-convert"):
+        proc = subprocess.run(
+            [
+                "rsvg-convert",
+                "-w",
+                str(render_size),
+                "-h",
+                str(render_size),
+                str(svg_path),
+            ],
+            check=True,
+            capture_output=True,
+        )
+        png_bytes = proc.stdout
+
+    # 3. Fallback: cairosvg
+    if png_bytes is None:
+        try:
+            import cairosvg  # type: ignore[import-not-found]
+
+            png_bytes = cairosvg.svg2png(
+                bytestring=svg_text.encode("utf-8"),
+                output_width=render_size,
+                output_height=render_size,
+            )
+        except ImportError:
+            pass
+
+    if png_bytes is None:
+        raise RuntimeError(
+            "No SVG rasterizer available. Run via `uv run scripts/generate_desktop_icons.py` "
+            "or install `resvg-py` (or `rsvg-convert` / `cairosvg`)."
+        )
+
+    img = Image.open(io.BytesIO(png_bytes)).convert("RGBA")
+    if img.size != (size, size):
+        img = img.resize((size, size), Image.Resampling.LANCZOS)
+    return img
 
 
-def render_app_icon(target_size: int) -> Image.Image:
-    """Render supersampled color app icon matching monitor.svg."""
-    hi = max(1024, target_size * 4)
-    img = Image.new("RGBA", (hi, hi), (0, 0, 0, 0))
-    draw = ImageDraw.Draw(img)
-    radius = round(hi * (9.0 / 32.0))
-    # Leave subtle padding (4%) so macOS Big Sur+ icon silhouette breathes naturally
-    pad = round(hi * 0.04)
-    draw.rounded_rectangle((pad, pad, hi - pad, hi - pad), radius=radius, fill=BRAND_GREEN)
-    _draw_mark(draw, hi, WHITE, stroke_scale=1.12)
-    return img.resize((target_size, target_size), Image.Resampling.LANCZOS)
+def write_png_ico(frames: list[tuple[int, Image.Image]], output_path: Path) -> None:
+    """Write a multi-resolution Windows .ico file containing lossless RGBA PNG frames."""
+    encoded: list[tuple[int, bytes]] = []
+    for sz, im in frames:
+        buf = io.BytesIO()
+        im.save(buf, format="PNG", optimize=True)
+        encoded.append((sz, buf.getvalue()))
 
+    count = len(encoded)
+    header = struct.pack("<HHH", 0, 1, count)
+    entries = bytearray()
+    offset = 6 + 16 * count
+    payload = bytearray()
 
-def render_tray_template(target_size: int = 44) -> Image.Image:
-    """Render monochrome black-on-transparent macOS Menu Bar template icon (22pt @2x)."""
-    hi = target_size * 8
-    img = Image.new("RGBA", (hi, hi), (0, 0, 0, 0))
-    draw = ImageDraw.Draw(img)
-    # Slightly bolder strokes and larger geometry so it reads cleanly at 18-22pt in Menu Bar
-    s = hi / 32.0
-    w = max(1, round(2.5 * s))
+    for sz, png_data in encoded:
+        dim = 0 if sz >= 256 else sz
+        entries.extend(
+            struct.pack(
+                "<BBBBHHII",
+                dim,
+                dim,
+                0,  # color palette count
+                0,  # reserved
+                1,  # color planes
+                32,  # bits per pixel
+                len(png_data),
+                offset,
+            )
+        )
+        payload.extend(png_data)
+        offset += len(png_data)
 
-    def pt(x: float, y: float) -> tuple[float, float]:
-        return (x * s, y * s)
-
-    brackets = [
-        [pt(5, 12), pt(5, 5), pt(12, 5)],
-        [pt(20, 5), pt(27, 5), pt(27, 12)],
-        [pt(27, 20), pt(27, 27), pt(20, 27)],
-        [pt(12, 27), pt(5, 27), pt(5, 20)],
-    ]
-    for poly in brackets:
-        draw.line(poly, fill=BLACK, width=w, joint="curve")
-        r = w / 2.0
-        for px, py in (poly[0], poly[1], poly[2]):
-            draw.ellipse((px - r, py - r, px + r, py + r), fill=BLACK)
-
-    cx, cy, r = 16.0 * s, 16.0 * s, 5.0 * s
-    draw.ellipse((cx - r, cy - r, cx + r, cy + r), outline=BLACK, width=w)
-    return img.resize((target_size, target_size), Image.Resampling.LANCZOS)
+    output_path.write_bytes(header + bytes(entries) + bytes(payload))
 
 
 def main() -> None:
+    for required in (APP_ICON_SVG, LOGO_SVG, TRAY_TEMPLATE_SVG, MONITOR_SVG):
+        if not required.is_file():
+            raise FileNotFoundError(f"Missing vector source: {required}")
+
     ICONS_DIR.mkdir(parents=True, exist_ok=True)
-    master = render_app_icon(1024)
 
-    png_targets = {
-        "32x32.png": 32,
-        "128x128.png": 128,
-        "128x128@2x.png": 256,
-        "icon.png": 512,
-        "tray-color.png": 64,
+    # Render high-resolution master from macOS HIG 1024x1024 SVG (2048px supersampled)
+    master_app = rasterize_svg(APP_ICON_SVG, 1024, supersample=2)
+
+    # Standard Tauri PNG bundle targets
+    png_targets: dict[str, Image.Image] = {
+        "32x32.png": rasterize_svg(APP_ICON_SVG, 32, supersample=4),
+        "128x128.png": rasterize_svg(APP_ICON_SVG, 128, supersample=4),
+        "128x128@2x.png": rasterize_svg(APP_ICON_SVG, 256, supersample=4),
+        "icon.png": rasterize_svg(APP_ICON_SVG, 512, supersample=2),
+        # Windows / Linux tray icon: crisp tight-framed card for 16-24px system trays
+        "tray-color.png": rasterize_svg(MONITOR_SVG, 64, supersample=4),
+        # macOS Menu Bar monochrome template icon (22pt @2x = 44x44 pure black on transparent)
+        "tray-template.png": rasterize_svg(TRAY_TEMPLATE_SVG, 44, supersample=4),
     }
-    for name, sz in png_targets.items():
-        master.resize((sz, sz), Image.Resampling.LANCZOS).save(ICONS_DIR / name, format="PNG")
+    for name, img in png_targets.items():
+        img.save(ICONS_DIR / name, format="PNG", optimize=True)
 
-    # Windows multi-size .ico
-    master.save(
-        ICONS_DIR / "icon.ico",
-        format="ICO",
-        sizes=[(16, 16), (24, 24), (32, 32), (48, 48), (64, 64), (128, 128), (256, 256)],
-    )
+    # Windows multi-resolution .ico (lossless PNG frames at 16/24/32/48/64/128/256):
+    # Use optically tuned monitor.svg for tiny 16-32px frames and tight-framed logo.svg for 48-256px frames.
+    ico_frames: list[tuple[int, Image.Image]] = [
+        (16, rasterize_svg(MONITOR_SVG, 16, supersample=8)),
+        (24, rasterize_svg(MONITOR_SVG, 24, supersample=8)),
+        (32, rasterize_svg(MONITOR_SVG, 32, supersample=4)),
+        (48, rasterize_svg(LOGO_SVG, 48, supersample=4)),
+        (64, rasterize_svg(LOGO_SVG, 64, supersample=4)),
+        (128, rasterize_svg(LOGO_SVG, 128, supersample=4)),
+        (256, rasterize_svg(LOGO_SVG, 256, supersample=2)),
+    ]
+    write_png_ico(ico_frames, ICONS_DIR / "icon.ico")
 
-    # macOS Menu Bar template icon (44x44 monochrome)
-    render_tray_template(44).save(ICONS_DIR / "tray-template.png", format="PNG")
-
-    # macOS .icns via iconutil (fallback to Pillow ICNS on non-macOS)
+    # macOS .icns via native iconutil (complete 16..1024 + @2x iconset)
     icns_path = ICONS_DIR / "icon.icns"
     if sys.platform == "darwin" and shutil.which("iconutil"):
         with tempfile.TemporaryDirectory() as tmp:
@@ -131,12 +187,13 @@ def main() -> None:
                 ("icon_512x512@2x.png", 1024),
             ]
             for fname, sz in iconset_specs:
-                master.resize((sz, sz), Image.Resampling.LANCZOS).save(iconset / fname, format="PNG")
+                im = master_app if sz == 1024 else rasterize_svg(APP_ICON_SVG, sz, supersample=4 if sz <= 256 else 2)
+                im.save(iconset / fname, format="PNG", optimize=True)
             subprocess.run(["iconutil", "-c", "icns", str(iconset), "-o", str(icns_path)], check=True)
     else:
-        master.save(icns_path, format="ICNS")
+        master_app.save(icns_path, format="ICNS")
 
-    print(f"Generated desktop icons in {ICONS_DIR}")
+    print(f"Generated Swiss minimal desktop icons in {ICONS_DIR}")
 
 
 if __name__ == "__main__":

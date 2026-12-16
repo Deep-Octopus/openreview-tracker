@@ -1,0 +1,41 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1024 1024" width="1024" height="1024" role="img" aria-label="OpenReview Tracker App Icon">
+  <defs>
+    <!-- Pure warm-white ceramic card gradient (Swiss / Braun / Notion aesthetic) -->
+    <linearGradient id="card-bg" x1="512" y1="100" x2="512" y2="924" gradientUnits="userSpaceOnUse">
+      <stop offset="0%" stop-color="#FFFFFF" />
+      <stop offset="100%" stop-color="#F7F8FA" />
+    </linearGradient>
+
+    <!-- Restrained soft bottom shadow for clean separation on light and dark macOS Docks -->
+    <filter id="card-shadow" x="-16%" y="-12%" width="132%" height="136%" color-interpolation-filters="sRGB">
+      <feDropShadow dx="0" dy="10" stdDeviation="12" flood-color="#0F172A" flood-opacity="0.10" />
+    </filter>
+  </defs>
+
+  <!-- macOS Big Sur / Sequoia HIG grid: exact 824x824 G2 continuous squircle centered in 1024x1024 (100px margin, r=185.4, smoothing=60%) -->
+  <path
+    d="M 396.64 100.00 L 627.36 100.00 C 747.80 100.00 783.11 100.00 822.77 120.21 A 185.40 185.40 0 0 1 903.79 201.23 C 924.00 240.89 924.00 276.20 924.00 396.64 L 924.00 627.36 C 924.00 747.80 924.00 783.11 903.79 822.77 A 185.40 185.40 0 0 1 822.77 903.79 C 783.11 924.00 747.80 924.00 627.36 924.00 L 396.64 924.00 C 276.20 924.00 240.89 924.00 201.23 903.79 A 185.40 185.40 0 0 1 120.21 822.77 C 100.00 783.11 100.00 747.80 100.00 627.36 L 100.00 396.64 C 100.00 276.20 100.00 240.89 120.21 201.23 A 185.40 185.40 0 0 1 201.23 120.21 C 240.89 100.00 276.20 100.00 396.64 100.00 Z"
+    fill="url(#card-bg)"
+    filter="url(#card-shadow)"
+  />
+
+  <!-- Crisp 2px slate hairline border -->
+  <path
+    d="M 396.04 101.00 L 627.96 101.00 C 747.75 101.00 782.87 101.00 822.32 121.10 A 184.40 184.40 0 0 1 902.90 201.68 C 923.00 241.13 923.00 276.25 923.00 396.04 L 923.00 627.96 C 923.00 747.75 923.00 782.87 902.90 822.32 A 184.40 184.40 0 0 1 822.32 902.90 C 782.87 923.00 747.75 923.00 627.96 923.00 L 396.04 923.00 C 276.25 923.00 241.13 923.00 201.68 902.90 A 184.40 184.40 0 0 1 121.10 822.32 C 101.00 782.87 101.00 747.75 101.00 627.96 L 101.00 396.04 C 101.00 276.25 101.00 241.13 121.10 201.68 A 184.40 184.40 0 0 1 201.68 121.10 C 241.13 101.00 276.25 101.00 396.04 101.00 Z"
+    fill="none"
+    stroke="#0F172A"
+    stroke-opacity="0.08"
+    stroke-width="2"
+  />
+
+  <!-- Swiss geometric double-wing open academic paper / book mark (#11151C) -->
+  <g fill="#11151C">
+    <!-- Left wing: forward-tilted isometric parallelogram -->
+    <path d="M 310 310 L 512 424 L 512 746 L 310 632 Z" />
+    <!-- Right wing: lifted fold with uniform 26px spine & bevel channels and smooth rounded shoulder -->
+    <path d="M 502 388.50 L 675.37 305.76 A 27 27 0 0 1 714 330.12 L 714 612 L 538 696 L 538 408.82 Z" />
+  </g>
+
+  <!-- Single floating emerald-green live review tracking dot (#10B981) -->
+  <circle cx="749" cy="275" r="29" fill="#10B981" />
+</svg>

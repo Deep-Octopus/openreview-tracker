@@ -1,0 +1,11 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 44 44" width="44" height="44" role="img" aria-label="OpenReview Tracker Menu Bar Icon">
+  <!-- Monochrome macOS Menu Bar Template Icon (22pt @2x, pure #000000 on transparent, optically widened gaps) -->
+  <g fill="#000000">
+    <!-- Left wing -->
+    <path d="M 5.00 12.80 L 18.00 20.10 L 18.00 39.30 L 5.00 32.00 Z" />
+    <!-- Right wing with top-spine fold and rounded shoulder -->
+    <path d="M 17.60 15.86 L 29.78 10.06 A 1.9 1.9 0 0 1 32.50 11.78 L 32.50 30.96 L 21.50 36.20 L 21.50 18.05 Z" />
+    <!-- Floating tracking dot (crisp at 18pt-22pt) -->
+    <circle cx="37.2" cy="8.0" r="3.1" />
+  </g>
+</svg>

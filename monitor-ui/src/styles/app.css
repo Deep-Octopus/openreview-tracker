@@ -4118,9 +4118,6 @@ body.tray-popover-root {
 .tray-brand-icon {
   width: 26px;
   height: 26px;
-  border-radius: 7px;
-  background: #1e5631;
-  color: #ffffff;
   display: grid;
   place-items: center;
   flex-shrink: 0;
